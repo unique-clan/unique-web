@@ -393,7 +393,7 @@ index 0000000..678157e
 +    }
 +}
 diff --git a/tools/src/bin/teehistorian2demo.rs b/tools/src/bin/teehistorian2demo.rs
-index 2fc8436..8617da3 100644
+index 2fc8436..e7aa7b2 100644
 --- a/tools/src/bin/teehistorian2demo.rs
 +++ b/tools/src/bin/teehistorian2demo.rs
 @@ -3,15 +3,23 @@ use libtw2_common::num::Cast;
@@ -1145,11 +1145,10 @@ index 2fc8436..8617da3 100644
 +            eyes: None,
 +            last_action: -1,
 +            ammo: 10,
-         }
-     }
- }
- 
--fn process(in_: &Path, out: &Path) -> Result<(), String> {
++        }
++    }
++}
++
 +const SPAWN_WEAPONS: [bool; 6] = [true, true, false, false, false, false];
 +
 +/// How often a key was pressed between two states of its counter, which goes up when it's
@@ -1638,11 +1637,12 @@ index 2fc8436..8617da3 100644
 +    fn add_item(&mut self, type_id: snap_obj::TypeId, id: u16, data: &[i32]) -> Result<(), snap::BuilderError> {
 +        if !self.wanted {
 +            return Ok(());
-+        }
+         }
 +        self.builder.add_item(type_id, id, data)
-+    }
-+}
-+
+     }
+ }
+ 
+-fn process(in_: &Path, out: &Path) -> Result<(), String> {
 +fn process(
 +    in_: &Path,
 +    out: &Path,
@@ -1763,7 +1763,7 @@ index 2fc8436..8617da3 100644
                  do_ticks = last_tick + 1..tick;
              }
              Item::TickEnd(tick) => {
-@@ -144,7 +1389,194 @@ fn process(in_: &Path, out: &Path) -> Result<(), String> {
+@@ -144,7 +1389,199 @@ fn process(in_: &Path, out: &Path) -> Result<(), String> {
              Item::Joinver7(jv) => {
                  ver7.insert(jv.cid.assert_usize(), true);
              }
@@ -1870,6 +1870,11 @@ index 2fc8436..8617da3 100644
 +            }
              Item::Message(msg) => {
 +                let cidx = msg.cid.assert_usize();
++                // Who stays for the next map isn't announced as 0.7 again, but sends its player info. In 0.6,
++                // the message with this number only has a flag.
++                if msg.msg.len() > 20 && Unpacker::new(msg.msg).read_int(&mut Ignore).map_or(false, |h| h == 27 << 1) {
++                    ver7.insert(cidx, true);
++                }
 +                let is7 = ver7.get(cidx).cloned().unwrap_or(false);
 +                let mut raw = Unpacker::new(msg.msg);
 +                if let Ok(header) = raw.read_int(&mut Ignore) {
@@ -1958,7 +1963,7 @@ index 2fc8436..8617da3 100644
                  let mut p = Unpacker::new(msg.msg);
                  if !ver7.get(msg.cid.assert_usize()).cloned().unwrap_or(false) {
                      if let Ok(m) = GameDdnet::decode(&mut Ignore, &mut p) {
-@@ -153,38 +1585,149 @@ fn process(in_: &Path, out: &Path) -> Result<(), String> {
+@@ -153,38 +1590,149 @@ fn process(in_: &Path, out: &Path) -> Result<(), String> {
                                  supplied_infos.insert(msg.cid.assert_usize(), i.into());
                              }
                              GameDdnet::ClChangeInfo(i) => {
@@ -1984,7 +1989,7 @@ index 2fc8436..8617da3 100644
 +                    match m {
 +                        Game7::ClStartInfo(i) => {
 +                            supplied_infos.insert(msg.cid.assert_usize(), i.into());
-                         }
++                        }
 +                        Game7::ClSkinChange(i) => {
 +                            let skin = skin_from_7(&i.skin_part_names, &i.use_custom_colors, &i.skin_part_colors);
 +                            let info = supplied_infos.entry(cidx).or_insert_with(Info::default);
@@ -1992,7 +1997,7 @@ index 2fc8436..8617da3 100644
 +                            info.use_custom_color = skin.1;
 +                            info.color_body = skin.2;
 +                            info.color_feet = skin.3;
-+                        }
+                         }
 +                        _ => {}
                      }
                  }
@@ -2124,7 +2129,7 @@ index 2fc8436..8617da3 100644
                          b"(1)"
                      };
                      let client_info = snap_obj::ClientInfo {
-@@ -197,66 +1740,498 @@ fn process(in_: &Path, out: &Path) -> Result<(), String> {
+@@ -197,66 +1745,498 @@ fn process(in_: &Path, out: &Path) -> Result<(), String> {
                          color_feet: info.color_feet,
                      };
                      let player_info = snap_obj::PlayerInfo {
@@ -2663,7 +2668,7 @@ index 2fc8436..8617da3 100644
                      builder
                          .add_item(
                              snap_obj::CHARACTER.into(),
-@@ -272,16 +2247,117 @@ fn process(in_: &Path, out: &Path) -> Result<(), String> {
+@@ -272,16 +2252,117 @@ fn process(in_: &Path, out: &Path) -> Result<(), String> {
                          )
                          .unwrap();
  
@@ -2682,8 +2687,8 @@ index 2fc8436..8617da3 100644
 +                        };
 +                        let _ = builder.add_item(snap_obj::DEATH.into(), cid.assert_u16(), death.encode());
 +                    }
-+                }
-+            }
+                 }
+             }
 +
 +            // Emit active projectiles (grenades, pistol bullets, shotgun pellets)
 +            for proj in &projectiles {
@@ -2744,8 +2749,8 @@ index 2fc8436..8617da3 100644
 +                        subtype: p.subtype,
 +                    };
 +                    let _ = builder.add_item(snap_obj::PICKUP.into(), id.assert_u16(), obj.encode());
-                 }
-             }
++                }
++            }
 +
 +            // Emit grenade explosions
 +            for ex in &explosions {
@@ -2786,7 +2791,7 @@ index 2fc8436..8617da3 100644
                  score_limit: 0,
                  time_limit: 0,
                  round_num: 0,
-@@ -293,61 +2369,166 @@ fn process(in_: &Path, out: &Path) -> Result<(), String> {
+@@ -293,61 +2374,166 @@ fn process(in_: &Path, out: &Path) -> Result<(), String> {
  
              let game_info_ex = {
                  use libtw2_gamenet_ddnet::snap_obj::*;
@@ -2992,7 +2997,7 @@ index 2fc8436..8617da3 100644
      }
      Ok(())
  }
-@@ -359,13 +2540,59 @@ fn main() {
+@@ -359,13 +2545,59 @@ fn main() {
      libtw2_logger::init();
  
      let matches = App::new("Teehistorian to demo converter")
@@ -3053,7 +3058,7 @@ index 2fc8436..8617da3 100644
          .get_matches();
  
      let mut buffer;
-@@ -379,7 +2606,42 @@ fn main() {
+@@ -379,7 +2611,42 @@ fn main() {
          }
      };
  
