@@ -1,297 +1,150 @@
 extends layout
 
 block content
-  main
-    br
-    br
-    br
-    br
-    section.hero.is-warning
-      .hero-body 
-        .container 
-          h1.title
-            a(href="https://discord.gg/gbgEs7m6kK")
-              img(src=`/static/img/discord-icon-logo.png` alt="Discord" align="right" style="max-height: 64px")
-            | Map Submissions
-          h2.subtitle
-            br
-            | At the moment the Map submission form is deactivated. Join our Discord server if you want your map released on our servers!
-    section.section
-      .container
-        .columns
-          .column
-            .box
-              section.hero
-                h1.title Race Map Submissions
-                .content
-                  p
-                    | You may submit your race maps for the Unique Race servers here.
-                  p
-                    | Before you upload your map,
-                    | ensure that your map is made with a 0.6 teeworlds client. 
-                    | Maps which do not fulfill our standards will be deleted without notifiying you!
-                  p
-                    | By submitting your map, you accept that we will receive the rights for the map and that we can change it if necessary.
-          .column
-            .box
-              section.hero
-              article.tile.is-child.notification.is-white.has-shadow.application-form-wrapper
-                .disabled-overlay
-                  .has-text-centered
-                    span.icon.is-large.has-text-warning
-                      i.fa.fa-lock.fa-4x
-                    p.title.is-4.mt-3.has-text-grey Map Submissions locked
-                fieldset.disabled-form-content(disabled)
-                  form.form#form-mapupload
-                  .file.is-warning.has-name.is-fullwidth
-                    label.file-label
-                      input#file.file-input(type="file" name="mapFile")
-                      span.file-cta
-                        span.file-icon
-                          i.fa.fa-upload
-                        span.file-label
-                          | Choose a file…
-                      span#filename.file-name.has-text-grey-light
-                        | run_example.map
-                  p#help-mapFile
-                  br
-                  label.label Mappers
-                  p.control.is-expanded.has-icons-left.warning-tagsinput
-                    input.input(type="tags", placeholder="Add mapper", name="mappers")
-                    span.icon.is-small.is-left
-                      i.fa.fa-user
-                  p#help-mappers
-                  p#response-message
-        .columns
-          .column
-            .box
-              section.hero
-                h1.title Unique Race - Mapping Guide  
-                  img(src=`/static/img/weapons/100px-Grenade.png` alt="Grenade" align="right")
-                br
-                h2.subtitle 
-                  .content
-                    p
-                      i „mapping is easy, but mapping well is hard!“
-                      |  — Every mapper in any game that supports map creation.
-                .content 
-                  p
-                    | With that being said, let's point out what this Mapping Guide consists of!
-                    br
-                    | First of all, this will not be a tutorial on how to create maps, there are many other resources you can find for that, 
-                    | nevertheless we have compiled a list of useful links that might help you. 
-                    br
-                    | This is a guide that focuses mainly on mapping for Unique Race,
-                    | on what is allowed and not allowed and a guideline to help you get your map released on our race servers.
-                    br
-                    | Also, a download for your own Unique Race server with a list of server commands to make mapping for Unique Race easier for you.
-        .columns
-          .column.is-one-third
-            .box 
-              section.hero
-                center
-                  h1.title Mapping - Useful Links
-                    img(src=`/static/img/think-left.png` alt="Tee thinking-left" align="right" style="max-height: 32px")
-                  br
-                .content              
-                  a(href='https://forum.ddnet.tw/viewtopic.php?t=2419') Mapping ABC by Index
-                  br
-                  a(href='https://forum.ddnet.tw/viewtopic.php?t=49') The Great Testing Guide by Lady Saavik
-                  br
-                  a(href='https://forum.ddnet.tw/viewtopic.php?f=16&t=4020') Advanced Design Tutorial by Oblique
-                  br
-                  a(href='https://forum.ddnet.tw/viewtopic.php?f=16&t=1440') The Great Entities Guide by Lady Saavik
-                  br
-                  a(href='https://skins.tw/') Database for Assets by NeXus
-                  br 
-                  a(href='https://heinrich5991.de/teeworlds/maps/web/') Map Database by heinrich5991
-                  br
-                  a(href='https://forum.ddnet.tw/viewtopic.php?f=16&t=2428') Automapper Tutorial by timakro
-                  br
-                  a(href='https://forum.ddnet.tw/viewtopic.php?f=16&t=2415') Useful Graphic Tools Topic written by Index
-          .column.is-one-third
-            .box 
-              section.hero
-                center
-                  h1.title What is permitted for Unique Race mapping?
-                  br
-                .content
-                  p
-                    | Since we have a modification of the DDNet source for our server,
-                    | we have many more mapping possibilities compared to the original race modification.
-                    | This is the reason why we have to distinguish on what actually is allowed and not allowed.
-          .column.is-one-third
-            .box 
-              section.hero
-                center
-                  h1.title Weapons prohibited 
-                  br
-                .content
-                  img(src=`/static/img/weapons/100px-Shotgun.png` alt="Shotgun")
-                  img(src=`/static/img/weapons/100px-Laser.png` alt="Laser")
-                  img(src=`/static/img/weapons/100px-Ninja.png` alt="Ninja")
-                  br
-                  br
-                  p
-                    | Ninja was allowed in the original race modification,
-                    br 
-                    | but since there were little to no Maps with Ninja,
-                    br
-                    | we decided to exclude them for future use for our race modification.
-        .columns
-          .column.is-half
-            .box 
-              section.hero
-                center
-                  h1.title Entities prohibited
-                  br
-                .content
-                  img(src=`/static/img/entities/001.png` alt="Jump Count Setter" style="max-height: 64px") 
-                  img(src=`/static/img/entities/006.png` alt="Old Hooktrough" style="max-height: 64px") 
-                  img(src=`/static/img/entities/007.png` alt="Freeze" style="max-height: 64px")
-                  img(src=`/static/img/entities/008.png` alt="Unfreeze" style="max-height: 64px")
-                  img(src=`/static/img/entities/009.png` alt="Deep" style="max-height: 64px")
-                  img(src=`/static/img/entities/010.png` alt="Undeep" style="max-height: 64px")
-                  img(src=`/static/img/entities/011.png` alt="Wall Jump" style="max-height: 64px") 
-                  img(src=`/static/img/entities/012.png` alt="Endless Hook" style="max-height: 64px")
-                  img(src=`/static/img/entities/013.png` alt="Disable Endless Hook" style="max-height: 64px")
-                  img(src=`/static/img/entities/014.png` alt="Allow Hammer" style="max-height: 64px")
-                  img(src=`/static/img/entities/015.png` alt="No Hammer" style="max-height: 64px")
-                  img(src=`/static/img/entities/016.png` alt="Solo" style="max-height: 64px")
-                  img(src=`/static/img/entities/017.png` alt="Unsolo" style="max-height: 64px")
-                  img(src=`/static/img/entities/049.png` alt="Slow Speeder" style="max-height: 64px")
-                  img(src=`/static/img/entities/050.png` alt="Fast Speeder" style="max-height: 64px")
-                  img(src=`/static/img/entities/053.png` alt="Old nohit Laser/Shotgun" style="max-height: 64px")
-                  img(src=`/static/img/entities/054.png` alt="Old Tee Collison Off" style="max-height: 64px")
-                  img(src=`/static/img/entities/055.png` alt="Old Endless Hook" style="max-height: 64px")
-                  img(src=`/static/img/entities/056.png` alt="Old Hit others Off" style="max-height: 64px")
-                  img(src=`/static/img/entities/057.png` alt="Old Hook pass through Tees" style="max-height: 64px")
-                  img(src=`/static/img/entities/058.png` alt="Unlock" style="max-height: 64px")
-                  img(src=`/static/img/entities/059.png` alt="Tee Collison Off" style="max-height: 64px")
-                  img(src=`/static/img/entities/060.png` alt="Infinite Double Jump Off" style="max-height: 64px")
-                  img(src=`/static/img/entities/061.png` alt="Jetpack off" style="max-height: 64px")
-                  img(src=`/static/img/entities/062.png` alt="Hooktrough Tee off" style="max-height: 64px")
-                  img(src=`/static/img/entities/063.png` alt="Teleport Pistol On" style="max-height: 64px")
-                  img(src=`/static/img/entities/064.png` alt="Teleport Pistol Off" style="max-height: 64px")
-                  img(src=`/static/img/entities/065.png` alt="Tee Collision On" style="max-height: 64px")
-                  img(src=`/static/img/entities/066.png` alt="Infinite Double Jump On" style="max-height: 64px")
-                  img(src=`/static/img/entities/067.png` alt="Jetpack On" style="max-height: 64px")
-                  img(src=`/static/img/entities/068.png` alt="Hooktrough Tees On" style="max-height: 64px")
-                  img(src=`/static/img/entities/071.png` alt="Teleport Laser On" style="max-height: 64px")
-                  img(src=`/static/img/entities/072.png` alt="Teleport Laser Off" style="max-height: 64px")
-                  img(src=`/static/img/entities/072-1.png` alt="Live Freeze" style="max-height: 64px")
-                  img(src=`/static/img/entities/072-2.png` alt="Live Unfreeze" style="max-height: 64px")
-                  img(src=`/static/img/entities/085.png` alt="Counterclockwise, Fast Rotating Freezing Laser" style="max-height: 64px")
-                  img(src=`/static/img/entities/086.png` alt="Counterclockwise, Normal Rotating Freezing Laser" style="max-height: 64px")
-                  img(src=`/static/img/entities/087.png` alt="Counterclockwise, Slow Rotating Freezing Laser" style="max-height: 64px")
-                  img(src=`/static/img/entities/088.png` alt="Static Freezing Laser" style="max-height: 64px")
-                  img(src=`/static/img/entities/089.png` alt="Clockwise, Slow Rotating Freezing Laser" style="max-height: 64px")
-                  img(src=`/static/img/entities/090.png` alt="Clockwise, Normal Rotating Freezing Laser" style="max-height: 64px")
-                  img(src=`/static/img/entities/091.png` alt="Clockwise, Fast Rotating Freezing Laser" style="max-height: 64px")
-                  img(src=`/static/img/entities/095.png` alt="Slow Laser Lengthener" style="max-height: 64px")
-                  img(src=`/static/img/entities/096.png` alt="Normal Laser Lengthener" style="max-height: 64px")
-                  img(src=`/static/img/entities/097.png` alt="Fast Laser Lengthener" style="max-height: 64px")
-                  img(src=`/static/img/entities/098.png` alt="Slow Laser Length Changer" style="max-height: 64px")
-                  img(src=`/static/img/entities/099.png` alt="Normal Laser Length Changer" style="max-height: 64px")
-                  img(src=`/static/img/entities/100.png` alt="Fast Laser Length Changer" style="max-height: 64px")
-                  img(src=`/static/img/entities/101.png` alt="Explosion Turret" style="max-height: 64px")
-                  img(src=`/static/img/entities/102.png` alt="Freeze Turret" style="max-height: 64px")
-                  img(src=`/static/img/entities/103.png` alt="Freeze Explosion Turret" style="max-height: 64px")
-                  img(src=`/static/img/entities/104.png` alt="Unfreeze Turret" style="max-height: 64px")
-                  img(src=`/static/img/entities/105.png` alt="Exploding Bullet" style="max-height: 64px")
-                  img(src=`/static/img/entities/106.png` alt="Bullet" style="max-height: 64px")
-                  img(src=`/static/img/entities/106-1.png` alt="Shotgun Shield" style="max-height: 64px")
-                  img(src=`/static/img/entities/106-2.png` alt="Grenade Shield" style="max-height: 64px")
-                  img(src=`/static/img/entities/106-3.png` alt="Ninja Shield" style="max-height: 64px")
-                  img(src=`/static/img/entities/106-4.png` alt="Laser Shield" style="max-height: 64px")
-                  img(src=`/static/img/entities/107.png` alt="Slow Dragger" style="max-height: 64px")
-                  img(src=`/static/img/entities/108.png` alt="Normal Dragger" style="max-height: 64px")
-                  img(src=`/static/img/entities/109.png` alt="Fast Dragger" style="max-height: 64px")
-                  img(src=`/static/img/entities/110.png` alt="Slow Hookthrough Dragger" style="max-height: 64px")
-                  img(src=`/static/img/entities/111.png` alt="Normal Hookthrough Dragger" style="max-height: 64px")
-                  img(src=`/static/img/entities/112.png` alt="Fast Hookthrough Dragger" style="max-height: 64px")
-                p
-                  | All other entities can be used to map for Unique Race.
-          .column
-            .box 
-              section.hero
-                center
-                  h1.title Unique Race - Server
-                  br
-                h2.subtitle 
-                  b SERVER COMMANDS
-                .content
-                  table.table.is-narrow.is-striped.is-hoverable.is-fullwidth
-                    thead
-                      tr
-                        th Setting
-                        th Description
-                        th Values
-                    tbody
-                      tr 
-                        td sv_fastcap 
-                        td Whether the server is on fastcap mode or not 
-                        td 0/1
-                      tr
-                        td sv_kill_grenades
-                        td Whether shot grenades still live after killing
-                        td 0/1
-                      tr 
-                        td sv_health_and_ammo
-                        td Whether players take damage and have to collect shields and hearts in order to regain health
-                        td 0/1
-                  p 
-                    | Fastcap has all values set to 1, and you don't need to add them to your map settings after you are done creating your fastcap map. 
-                    | It's a setting you should use for testing and creating a new map. 
-                    | After that, you can remove the map setting if you want the map released on our servers, 
-                    | since we have it on by default as a server setting for our fastcap maps!
-                    br
-                    br
-                    | If u wanna upload maps using 
-                    b sv_kill grenades 
-                    | and 
-                    b sv_health_and_ammo 
-                    | leave them in the map settings!
-                h2.subtitle
-                  br
-                  a(href="/static/UniqueRaceServer.exe" download)
-                    img(src="/static/img/UniqueRaceServerImage.png",  class="invert-in-dark-mode")
-                p
-                  | Replace or add it to your current clientfolder.
-        .columns
-          .column
-            .box 
-              section.hero
-                center
-                  h1.title Unique Race - Mapping Rules
-                  br
-                .content 
-                  p
-                    | Most of 
-                    a(href='https://forum.ddnet.tw/viewtopic.php?f=9&t=722') DDNet's Mapper Rules 
-                    | are applicable here aswell. We strongly recommend reading through all of the rules. 
-                    | Your map must meet all requirements to be accepted on our servers!
-                h2.subtitle
-                  b GAMEPLAY
-                .content 
-                  ul
-                    li Don't copy parts from other maps, also map in a style where parts of the map don't repeat themselves!
-                    li No secret paths! Alternative paths and shortcuts are allowed as long as they are clearly recognizable.
-                    li Make sure that your map is balanced. This is especially important for the long category, which differentiates between easy, advanced and hard.
-                    li Design the map in a way it is fun to play more than once! (e.g. no weird and narrow parts where you feel like you need more luck than skill to go through)
-                    li Map for a category! Every category is divided in time, short is between 0 - 20 seconds, middle is between 20 - 60 seconds and 
-                      | long is everything above this time frame. Each category has a tolerance between +- 2 seconds!
-                h2.subtitle
-                  b DESIGN 
-                .content 
-                  ul
-                    li Try to mark all entities clearly and distinguishable. (e.g. start, finish, checkpoints, teleport)
-                    li All non-gameplay irrelevant design details should be marked with 'high detail'. (e.g. doodads, sun, moon)
-                    li Delete all unused images, layers, groups, envelopes and make sure the images are in the correct field (embedded / external).
-                    li Ensure that the layers are not too large. The layers should only be as large as they are actually needed.
-                    li The design should be appealing and easy to play with. It should not hurt the eye after playing for a long time.
-                    li Scenery is important too! Try to excel not only in gameplay mapping but also in design!
-                    li The background should not be transparent and large enough for all resolutions. Click 'Proof' in the editor to check 
-                      | if the background is covered over the white border in order to work with all resolutions.         
-block scripts
-  script(src="/static/js/mapupload.js")
+  include templates/entities.pug
+  -
+    var discord = "https://discord.gg/gbgEs7m6kK"
+    var source = "https://github.com/unique-clan/unique-race"
+    var gameplay = [
+      ["Make it your own", "Don't copy parts from other maps, and don't let parts of your own map repeat themselves."],
+      ["No secret paths", "Alternative paths and shortcuts are fine as long as they are clearly recognizable."],
+      ["Keep it balanced", "This matters most in the long category, which is split into easy, advanced and hard."],
+      ["Fun more than once", "Avoid weird and narrow parts where you need more luck than skill to get through."],
+    ]
+    var design = [
+      ["Clear entities", "Start, finish, checkpoints and teleports must be easy to see and tell apart."],
+      ["Use high detail", "Mark design that doesn't affect gameplay as “high detail”, such as doodads, sun and moon."],
+      ["Clean file", "Delete unused images, layers, groups and envelopes. Put images in the correct field (embedded or external)."],
+      ["Small layers", "Layers should only be as large as they actually need to be."],
+      ["Easy on the eye", "The design should be appealing, and not hurt the eye after playing for a long time."],
+      ["Scenery counts", "Try to excel not only in gameplay but also in design."],
+      ["Full background", "It must not be transparent, and has to cover all resolutions. Click “Proof” in the editor: it should reach beyond the white border."],
+    ]
+    var settings = [
+      ["sv_fastcap", "Whether the server is in fastcap mode or not"],
+      ["sv_kill_grenades", "Whether shot grenades still live after killing"],
+      ["sv_health_and_ammo", "Whether players take damage and have to collect shields and hearts to regain health"],
+    ]
+    var links = [
+      ["Mapping ABC", "Index", "https://forum.ddnet.tw/viewtopic.php?t=2419"],
+      ["The Great Testing Guide", "Lady Saavik", "https://forum.ddnet.tw/viewtopic.php?t=49"],
+      ["Advanced Design Tutorial", "Oblique", "https://forum.ddnet.tw/viewtopic.php?f=16&t=4020"],
+      ["The Great Entities Guide", "Lady Saavik", "https://forum.ddnet.tw/viewtopic.php?f=16&t=1440"],
+      ["Database for Assets", "NeXus", "https://skins.tw/"],
+      ["Map Database", "heinrich5991", "https://heinrich5991.de/teeworlds/maps/web/"],
+      ["Automapper Tutorial", "timakro", "https://forum.ddnet.tw/viewtopic.php?f=16&t=2428"],
+      ["Useful Graphic Tools", "Index", "https://forum.ddnet.tw/viewtopic.php?f=16&t=2415"],
+    ]
+  section.card.lead
+    div
+      h1 Get your map on our servers
+      p
+        | Map submissions go through Discord while the upload form is closed.
+        | Check your map against the guide below, then join us there.
+      .actions
+        a.btn.btn-primary(href=discord) Submit on Discord
+        a.btn(href=source) Unique Race on GitHub
+    img(src="/static/img/think-left.png", alt="", width=69, height=69)
+
+  .guide.section-lg
+    nav.toc(aria-label="Mapping guide")
+      a(href="#before") Before you submit
+      a(href="#gameplay") Gameplay
+      a(href="#design") Design
+      a(href="#prohibited") Not allowed
+      a(href="#server") Test server
+      a(href="#links") Useful links
+    div
+      section.card#before
+        h2 Before you submit
+        dl.rules(style="margin-top: 18px")
+          div
+            dt Use a 0.6 client
+            dd Your map has to be made with a 0.6 Teeworlds client.
+          div
+            dt Meet every requirement
+            dd Maps that don't fulfill our standards are deleted without notifying you.
+          div
+            dt You hand over the rights
+            dd By submitting, you accept that we receive the rights for the map and can change it if necessary.
+          div
+            dt DDNet's rules apply too
+            dd
+              | Most of #[a(href="https://forum.ddnet.tw/viewtopic.php?f=9&t=722") DDNet's mapper rules] count here as well.
+              | We strongly recommend reading all of them.
+
+      section.card.section#gameplay
+        h2 Gameplay
+        h3(style="margin-top: 18px") Pick a category by finish time
+        ul.trio
+          each time in [["Short", "0–20 s"], ["Middle", "20–60 s"], ["Long", "Over 60 s"]]
+            li
+              span.muted= time[0]
+              strong= time[1]
+        p.meta(style="margin-top: 10px") Each category has a tolerance of ±2 seconds.
+        dl.rules(style="margin-top: 28px")
+          each rule in gameplay
+            div
+              dt= rule[0]
+              dd= rule[1]
+
+      section.card.section#design
+        h2 Design
+        dl.rules(style="margin-top: 18px")
+          each rule in design
+            div
+              dt= rule[0]
+              dd= rule[1]
+
+      section.card.section#prohibited
+        h2 Not allowed
+        p.muted
+          | Our servers run a modification of DDNet, so the editor offers far more than the original race modification.
+          | These weapons and entities can't be used. Everything else can.
+        h3 Weapons
+        ul.trio
+          each weapon in ["Shotgun", "Laser", "Ninja"]
+            li.weapon
+              img(src=`/static/img/weapons/100px-${weapon}.png`, alt="")
+              span= weapon
+        p.meta(style="margin-top: 10px") The original race modification allowed ninja, but hardly any maps used it, so we left it out.
+        h3 Entities
+        .entity-groups
+          each group in prohibitedEntities
+            div
+              span= group[0]
+              ul
+                each entity in group[1]
+                  li
+                    img(src=`/static/img/entities/${entity[0]}.png`, alt=entity[1], title=entity[1], width=40, height=40)
+
+      section.card.section#server
+        h2 Test server
+        p.muted
+          | Try your map on your own Unique Race server before you submit it. The source code is on GitHub,
+          | so you can build the server yourself.
+        .actions(style="margin-top: 18px")
+          a.btn(href=source) View on GitHub
+        h3 Map settings
+        dl.rules
+          each setting in settings
+            div
+              dt: code= setting[0]
+              dd #{setting[1]} (0 or 1)
+        h3 Which settings to keep
+        dl.rules
+          div
+            dt Fastcap maps
+            dd Set all three to 1 while you test, then remove them before release. Our servers turn them on by default.
+          div
+            dt Other maps
+            dd If your map uses #[code sv_kill_grenades] and #[code sv_health_and_ammo], leave them in.
+
+      section.card.section#links
+        h2 Useful links
+        p.muted This guide doesn't teach mapping from scratch. These do.
+        ul.link-list
+          each link in links
+            li
+              a(href=link[2])= link[0]
+              span.meta by #{link[1]}

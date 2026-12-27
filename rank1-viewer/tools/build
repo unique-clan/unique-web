@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Compiles the converters into ../bin. Needs git and cargo.
+
+set -e
+
+cd "$(dirname "$0")"
+source=$(mktemp -d)
+trap 'rm -rf "$source"' EXIT
+
+git init -q "$source"
+git -C "$source" fetch -q --depth 1 https://github.com/heinrich5991/libtw2 060e4b6450fba9f5baa59e430dc22714f2757162
+git -C "$source" -c core.autocrlf=false checkout -q FETCH_HEAD
+git -C "$source" apply "$PWD/libtw2.patch"
+
+tools=(teehistorian_finishes teehistorian2demo demo_preview)
+(cd "$source" && cargo build --release --locked -p libtw2-tools $(printf -- '--bin %s ' "${tools[@]}"))
+
+mkdir -p ../bin
+for tool in "${tools[@]}"; do
+  cp "$source/target/release/$tool" ../bin/ 2>/dev/null || cp "$source/target/release/$tool.exe" ../bin/
+done

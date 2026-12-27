@@ -1,11 +1,15 @@
 doctype html
 html(lang="en")
   head
-    title= title
+    title= title || "Unique"
     include templates/header.pug
+    block head
   body
+    include templates/ui.pug
+    a.skip(href="#main") Skip to content
     include templates/nav.pug
-    block content
+    main#main.wrap
+      block content
     include templates/footer.pug
-    include templates/globalscripts.pug
+    script(src="/static/js/site.js")
     block scripts

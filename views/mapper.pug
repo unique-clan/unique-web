@@ -1,58 +1,21 @@
 extends layout
 
 block content
-  main
-    br
-    br
-    br
-    br
-    section.hero.is-dark
-      .hero-body
-        .container
-          .columns
-            .column.is-9
-              h1.title Unique Race Maps
-            .column
-              form(action='/maps')
-                field
-                  p.control.has-icons-right
-                    input.input.warning-dark-input(type="text", placeholder="Map Search", name="search", value=search, autocomplete="off")
-                    span.icon.is-small.is-right
-                      i.fa.fa-search
-          nav.breadcrumb.rank-nav
-            ul
-              li
-                a(href='#short') Short
-              li
-                a(href='#middle') Middle
-              li
-                a(href='#long') Long
-              li
-                a(href='#fastcap') Fastcap
-    section.section
-      .container
-        p.title Maps by #{mapper} (#{mapCount})
-        each maps, name in categories
-          if maps.length
-            span.rank-anchor(id=name.toLowerCase())
-            p.title.is-4 #{name} Maps (#{maps.length})
-              each maprow in maps.reduce(function(result, value, index, array) { if (index % 3 === 0) result.push(array.slice(index, index + 3)); return result; }, [])
-                .columns
-                  each map in maprow
-                    .column.is-4
-                      .card
-                        .card-image
-                           a(href='/map/'+encodeURIComponent(map.Map))
-                            img(src=`/static/img/mapthumb/${encodeURIComponent(map.Map)}.png`)
-                        .card-content
-                          a(href='/map/'+encodeURIComponent(map.Map))
-                            p.title.has-text-centered(style=`font-size: ${Math.min(32, Math.max(18, 300/map.Map.length))}px; height: 36px;`)
-                              |!{escape(map.Map).replace(new RegExp('_', 'g'), '_<wbr>')}
-                          p.maps-page-meta(style='margin-top: 30px')
-                            if !isNaN(map.Timestamp)
-                              span(style='margin: 0 5px;') 📅 #{map.Timestamp.toISOString().split('T')[0]}
-                            if map.Mapper !== null
-                              span.mapmappers(style='margin: 0 5px;') 📝 
-                                each mapper in getMappers(map)
-                                  span
-                                    a.unobstrusive(href='/mapper/'+encodeURIComponent(mapper)) #{mapper}
+  - var used = Object.keys(categories).filter(name => categories[name].length)
+  .page-head
+    div
+      h1 Maps by #{mapper}
+      if used.length > 1
+        nav.jump(aria-label="Map categories")
+          each name in used
+            a(href="#" + name.toLowerCase()) #{name} (#{categories[name].length})
+      else
+        p.muted #{mapCount} #{mapCount === 1 ? "map" : "maps"}
+    +searchForm("/maps", "Find a map or mapper")
+  each name, i in used
+    section(id=name.toLowerCase(), class=i ? "section-lg" : "")
+      .section-head
+        h2= name
+      ul.map-grid
+        each map in categories[name]
+          +mapCard(map)

@@ -1,80 +1,79 @@
 extends layout
 
+block head
+  if rank1
+    link(rel="stylesheet", href="/rank1/viewer/viewer.css")
+
+block scripts
+  if rank1
+    script(type="module", src="/rank1/viewer/viewer.js")
+
 block content
-  main
-    br
-    section.section
-      .container
-        .column.is-half.is-offset-3
-          .card
-            .card-image
-              img(src=`/static/img/maps/${encodeURIComponent(map.Map)}.png`)
-            .card-content
-                p.title.has-text-centered(style=`font-size: ${Math.min(32, Math.max(18, 550/map.Map.length))}px;`)
-                  |!{escape(map.Map).replace(new RegExp('_', 'g'), '_<wbr>')}
-                hr
-                if map.Mapper !== null
-                  p.subtitle.mapmappers 📝 Mapper: 
-                    each mapper in getMappers(map)
-                      span
-                        a.unobstrusive(href='/mapper/'+encodeURIComponent(mapper)) #{mapper}
-                p.subtitle 📂 Category: #{map.Server}
-                if !isNaN(map.Timestamp)
-                  p.subtitle 📅 Released on #{map.Timestamp.toISOString().split('T')[0]}
-                p.subtitle 🏁 Finished by #{map.Finishers} tees
-                - var alternateMap = null
-                - var alternateLabel = null
-                - var alternateEmoji = null
-                - var isFastcap = map.Server === 'Fastcap'
-                - var isNoWpns = map.Map.includes('_no_wpns')
-                if isFastcap && !isNoWpns
-                  - alternateMap = map.Map + '_no_wpns'
-                  - alternateLabel = 'No Weapons Version'
-                  - alternateEmoji = '🛡️'
-                else if isFastcap && isNoWpns
-                  - alternateMap = map.Map.replace('_no_wpns', '')
-                  - alternateLabel = 'Weapons Version'
-                  - alternateEmoji = '🚀'
-                if alternateMap
-                  p.subtitle #{alternateEmoji} #{alternateLabel}: 
-                    a(href='/map/'+encodeURIComponent(alternateMap))= alternateMap
-                a.span.button.is-link.is-warning.is-outlined(href='/static/tw-webgl/?map='+encodeURIComponent(`/static/maps/${map.Map}.map`)) Preview
-                a.span.button.is-link.is-warning.is-outlined.tr(href=`/static/maps/${encodeURIComponent(map.Map)}.map`) Download
-        br
-        .columns.table-links
-          .column
-            .box
-              section.hero
-                h1.title Top Ranks
-                .horizontal-scroll
-                  table.table.is-narrow.is-striped.is-hoverable.is-fullwidth
-                    thead
-                      tr
-                        th Rank
-                        th Player
-                        th Time
-                    tbody
-                      each record in topTen
-                        tr
-                          th= record.rank
-                          td
-                            a(href='/ranks/player/'+encodeURIComponent(record.Name))= record.Name
-                          td= formatTime(record.Time)
-          .column
-            .box
-              section.hero
-                h1.title Record History
-                .horizontal-scroll.latest-records-table
-                  table.table.is-narrow.is-striped.is-hoverable.is-fullwidth
-                    thead
-                      tr
-                        th Date
-                        th Player
-                        th Time
-                    tbody
-                      each record in lastRecords
-                        tr
-                          td= record.Timestamp.toISOString().replace(/T/, ' ').replace(/\..+/, '')
-                          td
-                            a(href='/ranks/player/'+encodeURIComponent(record.Name))= record.Name
-                          td= formatTime(record.Time)
+  -
+    var alternate = null
+    if (map.Server === "Fastcap") {
+      alternate = map.Map.includes("_no_wpns")
+        ? { label: "With weapons", map: map.Map.replace("_no_wpns", "") }
+        : { label: "Without weapons", map: map.Map + "_no_wpns" }
+    }
+  .card.media-card
+    if rank1
+      button.shot.rank1-start(type="button", data-run=`/rank1/run/${rank1.key}?v=${rank1.built}`, data-map=`/static/maps/${encodeURIComponent(map.Map)}.map`, data-name=rank1.name, data-cid=rank1.cid, data-start=rank1.start, data-finish=rank1.finish, data-time=rank1.time, data-changed=!rank1.sameMap, data-cursor=rank1.cursor, data-keys=rank1.keys, aria-label=`Watch rank 1: ${rank1.name}, ${formatTime(rank1.time)}`)
+        img(src=`/static/img/maps/${encodeURIComponent(map.Map)}.png`, alt="")
+        span.play
+          svg(viewBox="0 0 24 24", aria-hidden="true")
+            path(d="M4 2l18 10L4 22z")
+          | Watch rank 1
+    else
+      .shot
+        img(src=`/static/img/maps/${encodeURIComponent(map.Map)}.png`, alt=`Screenshot of ${map.Map}`)
+    .media-text
+      .map-title
+        h1(style=`--length: ${map.Map.length}`)
+          each part, i in map.Map.split(/(?<=_)/)
+            if i
+              wbr
+            = part
+      dl.facts
+        if map.Mapper
+          dt Mapper
+          dd
+            +mappers(getMappers(map))
+        dt Category
+        dd= map.Server
+        if map.Timestamp && !isNaN(map.Timestamp)
+          dt Released
+          dd
+            +date(map.Timestamp)
+        dt Finished by
+        dd #{map.Finishers} #{map.Finishers === 1 ? "tee" : "tees"}
+        if alternate
+          dt= alternate.label
+          dd
+            +mapLink(alternate.map)
+      .actions
+        a.btn.btn-primary(href="/static/tw-webgl/?map=" + encodeURIComponent(`/static/maps/${map.Map}.map`)) Preview map
+        a.btn(href=`/static/maps/${encodeURIComponent(map.Map)}.map`) Download
+
+  .split.section
+    +leaderboard("Top 10", topTen.map(r => Object.assign({}, r, { Time: formatTime(r.Time) })), "Time", "Time")
+    .card
+      .section-head
+        h2 Record history
+      if lastRecords.length
+        +scrollTable("Record history").scroll-fill(style=`--rows: ${lastRecords.length}`)
+          thead
+            tr
+              th(scope="col") Date
+              th(scope="col") Player
+              th.num(scope="col") Time
+          tbody
+            each record in lastRecords
+              tr
+                td.muted.nowrap.when
+                  +date(record.Timestamp, true)
+                td.name
+                  +playerLink(record.Name)
+                td.num= formatTime(record.Time)
+      else
+        p.muted No records on this map yet.

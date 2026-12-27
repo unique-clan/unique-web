@@ -9,8 +9,10 @@ const topRecordsCategoryQuery =
 const topPointsQuery =
     "SELECT RANK() OVER (ORDER BY Points DESC) AS rank, Name, Points FROM record_points WHERE Points > 0 ORDER BY Points DESC LIMIT 10;";
 const topPointsCategoryQuery =
-    "SELECT RANK() OVER (ORDER BY Points DESC) AS rank, Name, Points FROM (SELECT Name, SUM(cache_points.Points) as Points FROM cache_points JOIN record_maps ON cache_points.Map = record_maps.Map WHERE Server LIKE ? GROUP BY Name) v WHERE Points > 0 ORDER BY Points DESC LIMIT 10;";
+    "SELECT RANK() OVER (ORDER BY Points DESC) AS rank, Name, Points FROM (SELECT Name, SUM(cache_points.Points) as Points FROM cache_points JOIN record_maps ON cache_points.Map = record_maps.Map WHERE Server LIKE ? AND cache_points.Points > 0 GROUP BY Name) v WHERE Points > 0 ORDER BY Points DESC LIMIT 10;";
 const lastRecordsQuery = "SELECT Map, Name, Timestamp, Time FROM cache_records ORDER BY Timestamp DESC LIMIT 100;";
+const lastRecordsCategoryQuery =
+    "SELECT cr.Map, cr.Name, cr.Timestamp, cr.Time FROM cache_records cr INNER JOIN record_maps rm ON cr.Map = rm.Map WHERE rm.Server LIKE ? ORDER BY cr.Timestamp DESC LIMIT 100;";
 const mapCountQuery = "SELECT COUNT(*) as n from record_maps";
 const mapCountCategoryQuery = "SELECT COUNT(*) as n from record_maps where Server LIKE ?";
 
@@ -21,11 +23,12 @@ const recordsCategoryPlayerQuery =
 const pointsPlayerQuery =
     "SELECT rank, Points FROM (SELECT RANK() OVER (ORDER BY Points DESC) AS rank, Name, Points FROM record_points WHERE Points > 0 ORDER BY Points DESC) t WHERE Name=?;";
 const pointsPlayerCategoryQuery =
-    "SELECT rank, Points FROM (SELECT RANK() OVER (ORDER BY Points DESC) AS rank, Name, Points FROM (SELECT Name, SUM(cache_points.Points) as Points FROM cache_points JOIN record_maps ON cache_points.Map = record_maps.Map WHERE Server LIKE ? GROUP BY Name) v WHERE Points > 0 ORDER BY Points DESC) t WHERE Name=?;";
+    "WITH own AS (SELECT SUM(p.Points) AS Points FROM record_maps m STRAIGHT_JOIN cache_points p ON p.Map = m.Map AND p.Name = ? WHERE m.Server LIKE ?) SELECT (SELECT COUNT(*) + 1 FROM (SELECT SUM(p.Points) AS Points FROM cache_points p JOIN record_maps m ON p.Map = m.Map WHERE m.Server LIKE ? AND p.Points > 0 GROUP BY p.Name) others WHERE others.Points > own.Points) AS rank, own.Points FROM own WHERE own.Points > 0;";
 const lastRecordsPlayerQuery =
     "SELECT Map, Name, Timestamp, Time FROM cache_records WHERE Name=? ORDER BY Timestamp DESC LIMIT 100;";
 
-const mapFinishedCountQuery = "SELECT COUNT(DISTINCT Map) as n FROM record_race WHERE Name=?;";
+const mapFinishedCountQuery =
+    "SELECT COUNT(*) as n FROM record_maps m WHERE EXISTS (SELECT 1 FROM record_race r WHERE r.Map = m.Map AND r.Name = ?);";
 const mapFinishedCountCategoryQuery =
     "SELECT COUNT(DISTINCT t1.Map) as n FROM record_race t1 INNER JOIN record_maps t2 ON t1.Map = t2.Map WHERE t1.Name=? AND t2.Server LIKE ?;";
 const mapListQuery =
@@ -33,272 +36,115 @@ const mapListQuery =
 const unfinishedMapsQuery =
     "SELECT t1.Map FROM (SELECT Map FROM record_maps WHERE Server LIKE ?) t1 LEFT JOIN (SELECT Map FROM record_race WHERE Name=?) t2 ON t1.Map = t2.Map WHERE t2.Map IS NULL;";
 
+const searchMatchQuery =
+    "SELECT COUNT(*) as n, MIN(Name) as Name, MAX(CASE WHEN Name=? THEN Name END) as exactName FROM record_points WHERE Name COLLATE utf8mb4_general_ci LIKE ?;";
+const searchPlayersQuery =
+    "SELECT t1.Name, t2.recordsCount, t1.Points FROM record_points t1 LEFT JOIN (SELECT Name, COUNT(*) as recordsCount FROM cache_ranks WHERE Rank = 1 GROUP BY Name) t2 ON t1.Name = t2.Name WHERE t1.Name COLLATE utf8mb4_general_ci LIKE ? ORDER BY t2.recordsCount DESC, t1.Points DESC, t1.Name COLLATE utf8mb4_general_ci LIMIT ?, 60;";
+
+const CATEGORIES = ["Short", "Middle", "Long", "Fastcap"];
+
+const mapCountQueries = { totalMapCount: [mapCountQuery] };
+for (const category of CATEGORIES) {
+    mapCountQueries[`num${category}Maps`] = [mapCountCategoryQuery, [category + "%"]];
+}
+
+async function getMapCounts() {
+    const counts = await sql.cachedQueries(mapCountQueries);
+    return Object.fromEntries(Object.entries(counts).map(([name, rows]) => [name, rows[0].n]));
+}
+
 router.get("/", async function (req, res, next) {
-    const connection = await sql.newMysqlConn();
-
-    const mapRecords = await sql.getCacheOrUpdate("mapRecords", connection, topRecordsQuery);
-
-    const topPoints = await sql.getCacheOrUpdate("topPoints", connection, topPointsQuery);
-
-    const topPointsShort = await sql.getCacheOrUpdate("topPointsShort", connection, topPointsCategoryQuery, ["Short%"]);
-    const topPointsMiddle = await sql.getCacheOrUpdate("topPointsMiddle", connection, topPointsCategoryQuery, [
-        "Middle%",
-    ]);
-    const topPointsLong = await sql.getCacheOrUpdate("topPointsLong", connection, topPointsCategoryQuery, ["Long%"]);
-    const topPointsFastcap = await sql.getCacheOrUpdate("topPointsFastcap", connection, topPointsCategoryQuery, [
-        "Fastcap%",
-    ]);
-
-    const lastTopRanks = await sql.getCacheOrUpdate("lastTopRanks", connection, lastRecordsQuery);
-
-    const mapRecordsShort = await sql.getCacheOrUpdate("mapRecordsShort", connection, topRecordsCategoryQuery, [
-        "Short%",
-    ]);
-    const mapRecordsMiddle = await sql.getCacheOrUpdate("mapRecordsMiddle", connection, topRecordsCategoryQuery, [
-        "Middle%",
-    ]);
-    const mapRecordsLong = await sql.getCacheOrUpdate("mapRecordsLong", connection, topRecordsCategoryQuery, ["Long%"]);
-    const mapRecordsFastcap = await sql.getCacheOrUpdate("mapRecordsFastcap", connection, topRecordsCategoryQuery, [
-        "Fastcap%",
-    ]);
-
-    const totalMapCount = await sql.getCacheOrUpdate("totalMapCount", connection, mapCountQuery);
-    const shortMapCount = await sql.getCacheOrUpdate("shortMapCount", connection, mapCountCategoryQuery, ["Short%"]);
-    const middleMapCount = await sql.getCacheOrUpdate("middleMapCount", connection, mapCountCategoryQuery, ["Middle%"]);
-    const longMapCount = await sql.getCacheOrUpdate("longMapCount", connection, mapCountCategoryQuery, ["Long%"]);
-    const fastcapMapCount = await sql.getCacheOrUpdate("fastcapMapCount", connection, mapCountCategoryQuery, [
-        "Fastcap%",
-    ]);
-
-    connection.end();
+    const queries = {
+        mapRecords: [topRecordsQuery],
+        topPoints: [topPointsQuery],
+        lastTopRanks: [lastRecordsQuery],
+    };
+    for (const category of CATEGORIES) {
+        const params = [category + "%"];
+        queries["mapRecords" + category] = [topRecordsCategoryQuery, params];
+        queries["topPoints" + category] = [topPointsCategoryQuery, params];
+        queries["lastTopRanks" + category] = [lastRecordsCategoryQuery, params];
+    }
+    const [lists, mapCounts] = await Promise.all([sql.cachedQueries(queries), getMapCounts()]);
 
     res.render("ranks", {
         title: "Ranks | Unique",
-        topPoints: topPoints,
-        lastTopRanks: lastTopRanks,
         formatTime: sql.formatTime,
-
-        mapRecords: mapRecords,
-        mapRecordsShort: mapRecordsShort,
-        mapRecordsMiddle: mapRecordsMiddle,
-        mapRecordsLong: mapRecordsLong,
-        mapRecordsFastcap: mapRecordsFastcap,
-
-        topPointsShort: topPointsShort,
-        topPointsMiddle: topPointsMiddle,
-        topPointsLong: topPointsLong,
-        topPointsFastcap: topPointsFastcap,
-
-        totalMapCount: totalMapCount.length > 0 ? totalMapCount[0].n : "Unknown",
-        numShortMaps: shortMapCount.length > 0 ? shortMapCount[0].n : "Unknown",
-        numMiddleMaps: middleMapCount.length > 0 ? middleMapCount[0].n : "Unknown",
-        numLongMaps: longMapCount.length > 0 ? longMapCount[0].n : "Unknown",
-        numFastcapMaps: fastcapMapCount.length > 0 ? fastcapMapCount[0].n : "Unknown",
+        ...lists,
+        ...mapCounts,
     });
 });
 
 router.get("/player/:name", async function (req, res, next) {
-    var player = String(req.params.name);
+    const player = String(req.params.name);
 
-    const connection = await sql.newMysqlConn();
-
-    const totalMapFinishedCount = await sql.getCacheOrUpdate(
-        "totalMapFinishedCount_" + player,
-        connection,
-        mapFinishedCountQuery,
-        [player],
-    );
-
-    if (!totalMapFinishedCount[0].n) {
-        res.status(404).render("error", { message: "Not Found", error: { status: 404 } });
-        connection.end();
+    const [{ n: totalMapFinishedCount }] = await sql.cachedQuery(mapFinishedCountQuery, [player]);
+    if (!totalMapFinishedCount) {
+        res.status(404).render("error", {
+            title: `${player} | Unique`,
+            message: "Not Found",
+            error: { status: 404 },
+            heading: `No ranks for ${player}`,
+            hint: "This player hasn't finished a map on our servers yet.",
+        });
         return;
     }
 
-    const mapRecords = await sql.getCacheOrUpdate("mapRecords_" + player, connection, recordsPlayerQuery, [player]);
+    const queries = {
+        mapRecords: [recordsPlayerQuery, [player]],
+        lastRecords: [lastRecordsPlayerQuery, [player]],
+        playerPoints: [pointsPlayerQuery, [player]],
+        mapList: [mapListQuery, [player, player, player]],
+    };
+    for (const category of CATEGORIES) {
+        const name = category.toLowerCase();
+        const server = category + "%";
+        queries[name + "MapFinishedCount"] = [mapFinishedCountCategoryQuery, [player, server]];
+        queries[name + "MapRecords"] = [recordsCategoryPlayerQuery, [server, player]];
+        queries[name + "Points"] = [pointsPlayerCategoryQuery, [player, server, server]];
+        queries["unfinished" + category] = [unfinishedMapsQuery, [server, player]];
+    }
+    const [data, mapCounts] = await Promise.all([sql.cachedQueries(queries), getMapCounts()]);
 
-    const lastRecords = await sql.getCacheOrUpdate("lastRecords_" + player, connection, lastRecordsPlayerQuery, [
-        player,
-    ]);
-
-    const playerPoints = await sql.getCacheOrUpdate("playerPoints_" + player, connection, pointsPlayerQuery, [player]);
-
-    const totalMapCount = await sql.getCacheOrUpdate("totalMapCount", connection, mapCountQuery);
-    const shortMapCount = await sql.getCacheOrUpdate("shortMapCount", connection, mapCountCategoryQuery, ["Short%"]);
-    const middleMapCount = await sql.getCacheOrUpdate("middleMapCount", connection, mapCountCategoryQuery, ["Middle%"]);
-    const longMapCount = await sql.getCacheOrUpdate("longMapCount", connection, mapCountCategoryQuery, ["Long%"]);
-    const fastcapMapCount = await sql.getCacheOrUpdate("fastcapMapCount", connection, mapCountCategoryQuery, ["Fastcap%"]);
-
-    const shortMapFinishedCount = await sql.getCacheOrUpdate(
-        "shortMapFinishedCount_" + player,
-        connection,
-        mapFinishedCountCategoryQuery,
-        [player, "Short%"],
-    );
-    const middleMapFinishedCount = await sql.getCacheOrUpdate(
-        "middleMapFinishedCount_" + player,
-        connection,
-        mapFinishedCountCategoryQuery,
-        [player, "Middle%"],
-    );
-    const longMapFinishedCount = await sql.getCacheOrUpdate(
-        "longMapFinishedCount_" + player,
-        connection,
-        mapFinishedCountCategoryQuery,
-        [player, "Long%"],
-    );
-    const fastcapMapFinishedCount = await sql.getCacheOrUpdate(
-        "fastcapMapFinishedCount_" + player,
-        connection,
-        mapFinishedCountCategoryQuery,
-        [player, "Fastcap%"],
-    );
-
-    const shortMapRecordsCount = await sql.getCacheOrUpdate(
-        "shortMapRecordsCount_" + player,
-        connection,
-        recordsCategoryPlayerQuery,
-        ["Short%", player],
-    );
-    const middleMapRecordsCount = await sql.getCacheOrUpdate(
-        "middleMapRecordsCount_" + player,
-        connection,
-        recordsCategoryPlayerQuery,
-        ["Middle%", player],
-    );
-    const longMapRecordsCount = await sql.getCacheOrUpdate(
-        "longMapRecordsCount_" + player,
-        connection,
-        recordsCategoryPlayerQuery,
-        ["Long%", player],
-    );
-    const fastcapMapRecordsCount = await sql.getCacheOrUpdate(
-        "fastcapMapRecordsCount_" + player,
-        connection,
-        recordsCategoryPlayerQuery,
-        ["Fastcap%", player],
-    );
-
-    const shortPoints = await sql.getCacheOrUpdate("shortPoints_" + player, connection, pointsPlayerCategoryQuery, [
-        "Short%",
-        player,
-    ]);
-    const middlePoints = await sql.getCacheOrUpdate("middlePoints_" + player, connection, pointsPlayerCategoryQuery, [
-        "Middle%",
-        player,
-    ]);
-    const longPoints = await sql.getCacheOrUpdate("longPoints_" + player, connection, pointsPlayerCategoryQuery, [
-        "Long%",
-        player,
-    ]);
-    const fastcapPoints = await sql.getCacheOrUpdate("fastcapPoints_" + player, connection, pointsPlayerCategoryQuery, [
-        "Fastcap%",
-        player,
-    ]);
-
-    const mapList = await sql.getCacheOrUpdate("mapList_" + player, connection, mapListQuery, [
-        player,
-        player,
-        player,
-    ]);
-
-    const unfinishedShort = await sql.getCacheOrUpdate("unfinishedShort_" + player, connection, unfinishedMapsQuery, [
-        "Short%",
-        player,
-    ]);
-    const unfinishedMiddle = await sql.getCacheOrUpdate("unfinishedMiddle_" + player, connection, unfinishedMapsQuery, [
-        "Middle%",
-        player,
-    ]);
-    const unfinishedLong = await sql.getCacheOrUpdate("unfinishedLong_" + player, connection, unfinishedMapsQuery, [
-        "Long%",
-        player,
-    ]);
-    const unfinishedFastcap = await sql.getCacheOrUpdate("unfinishedFastcap_" + player, connection, unfinishedMapsQuery, [
-        "Fastcap%",
-        player,
-    ]);
-
-    connection.end();
+    const locals = { mapRecords: data.mapRecords[0] || null, playerPoints: data.playerPoints[0] || null };
+    for (const category of CATEGORIES) {
+        const name = category.toLowerCase();
+        locals[name + "MapFinishedCount"] = data[name + "MapFinishedCount"][0].n;
+        locals[name + "MapRecords"] = data[name + "MapRecords"][0] || null;
+        locals[name + "Points"] = data[name + "Points"][0] || null;
+        locals[name + "MapList"] = data.mapList.filter((row) => row.Server.startsWith(category));
+        locals["unfinished" + category] = data["unfinished" + category];
+    }
 
     res.render("playerranks", {
         title: `Ranks for ${player} | Unique`,
         name: player,
-
         formatTime: sql.formatTime,
-
-        mapRecords: mapRecords.length > 0 ? mapRecords[0] : null,
-        lastRecords: lastRecords,
-        playerPoints: playerPoints.length > 0 ? playerPoints[0] : null,
-
-        totalMapCount: totalMapCount.length > 0 ? totalMapCount[0].n : "Unknown",
-        numShortMaps: shortMapCount.length > 0 ? shortMapCount[0].n : "Unknown",
-        numMiddleMaps: middleMapCount.length > 0 ? middleMapCount[0].n : "Unknown",
-        numLongMaps: longMapCount.length > 0 ? longMapCount[0].n : "Unknown",
-        numFastcapMaps: fastcapMapCount.length > 0 ? fastcapMapCount[0].n : "Unknown",
-
-        totalMapFinishedCount: totalMapFinishedCount[0].n,
-        shortMapFinishedCount: shortMapFinishedCount[0].n,
-        middleMapFinishedCount: middleMapFinishedCount[0].n,
-        longMapFinishedCount: longMapFinishedCount[0].n,
-        fastcapMapFinishedCount: fastcapMapFinishedCount[0].n,
-
-        shortMapRecords: shortMapRecordsCount.length > 0 ? shortMapRecordsCount[0] : null,
-        middleMapRecords: middleMapRecordsCount.length > 0 ? middleMapRecordsCount[0] : null,
-        longMapRecords: longMapRecordsCount.length > 0 ? longMapRecordsCount[0] : null,
-        fastcapMapRecords: fastcapMapRecordsCount.length > 0 ? fastcapMapRecordsCount[0] : null,
-
-        shortMapList: mapList.filter(row => row.Server.startsWith("Short")),
-        middleMapList: mapList.filter(row => row.Server.startsWith("Middle")),
-        longMapList: mapList.filter(row => row.Server.startsWith("Long")),
-        fastcapMapList: mapList.filter(row => row.Server.startsWith("Fastcap")),
-
-        shortPoints: shortPoints.length > 0 ? shortPoints[0] : null,
-        middlePoints: middlePoints.length > 0 ? middlePoints[0] : null,
-        longPoints: longPoints.length > 0 ? longPoints[0] : null,
-        fastcapPoints: fastcapPoints.length > 0 ? fastcapPoints[0] : null,
-
-        unfinishedShort: unfinishedShort,
-        unfinishedMiddle: unfinishedMiddle,
-        unfinishedLong: unfinishedLong,
-        unfinishedFastcap: unfinishedFastcap,
+        lastRecords: data.lastRecords,
+        totalMapFinishedCount: totalMapFinishedCount,
+        ...mapCounts,
+        ...locals,
     });
 });
 
 router.get("/search", async function (req, res, next) {
-    const connection = await sql.newMysqlConn();
     let search = null;
     let pattern = "%";
     if (typeof req.query.search === "string" && req.query.search.trim()) {
         search = req.query.search.trim();
-        pattern = "%" + sql.escapeLike(req.query.search).replace(/ /g, "%") + "%";
-        const [
-            player,
-        ] = await connection.execute(
-            "SELECT IFNULL((SELECT DISTINCT Name FROM record_race WHERE Name=?), (SELECT DISTINCT Name FROM record_race WHERE Name COLLATE utf8mb4_general_ci LIKE ? HAVING COUNT(DISTINCT Name) = 1)) AS Name;",
-            [search, pattern],
-        );
-        if (player[0].Name) {
-            res.redirect("/ranks/player/" + encodeURIComponent(player[0].Name));
-            connection.end();
-            return;
-        }
+        pattern = "%" + sql.escapeLike(search).replace(/ /g, "%") + "%";
     }
-    const [
-        playerCount,
-    ] = await connection.execute(
-        "SELECT COUNT(DISTINCT Name) as Count FROM record_race WHERE Name COLLATE utf8mb4_general_ci LIKE ?;",
-        [pattern],
-    );
-    const pageCount = Math.ceil(playerCount[0]["Count"] / 60);
-    const page = Math.min(Math.max(1, req.query.page), pageCount) || 1;
-    const [
-        players,
-    ] = await connection.execute(
-        "SELECT DISTINCT t1.Name, t2.recordsCount, t3.Points FROM record_race t1 LEFT JOIN (SELECT Name, COUNT(*) as recordsCount FROM cache_ranks WHERE Rank = 1 GROUP BY Name) t2 ON t1.Name = t2.Name LEFT JOIN record_points t3 ON t1.Name = t3.Name WHERE t1.Name COLLATE utf8mb4_general_ci LIKE ? ORDER BY t2.recordsCount DESC, t3.Points DESC, t1.Name COLLATE utf8mb4_general_ci LIMIT ?, 60;",
-        [pattern, (page - 1) * 60],
-    );
-    connection.end();
+
+    const [match] = await sql.query(searchMatchQuery, [search, pattern]);
+
+    if (search && (match.exactName || match.n === 1)) {
+        return res.redirect("/ranks/player/" + encodeURIComponent(match.exactName || match.Name));
+    }
+
+    const pageCount = Math.ceil(match.n / 60);
+    const page = Math.min(Math.max(1, parseInt(req.query.page, 10)), pageCount) || 1;
+    const players = await sql.query(searchPlayersQuery, [pattern, (page - 1) * 60]);
+
     res.render("playersearch", {
         title: "Players | Unique",
         page: page,

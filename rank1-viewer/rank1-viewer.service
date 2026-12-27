@@ -1,0 +1,5 @@
+[Service]
+Type=oneshot
+WorkingDirectory=%h/unique-web
+ExecStart=node rank1-viewer/job.js
+Nice=10

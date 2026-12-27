@@ -1,7 +1,26 @@
-meta(charset='utf-8')
-meta(http-equiv='X-UA-Compatible', content='IE=edge')
-meta(name='viewport', content='width=device-width, initial-scale=1')
-meta(name='author', content='Tezcan, timakro, Ryozuki')
-meta(name='keywords', content='clan, teeworlds, unique')
-link(rel='stylesheet', href='https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css')
-include links.pug
+meta(charset="utf-8")
+meta(name="viewport", content="width=device-width, initial-scale=1, viewport-fit=cover")
+meta(name="author", content="Tezcan, timakro, Ryozuki")
+meta(name="keywords", content="clan, teeworlds, unique")
+meta(name="theme-color", content="#ffffff")
+script.
+  (function () {
+    var root = document.documentElement, theme;
+    try { theme = localStorage.getItem("theme"); } catch (e) {}
+    if (theme !== "dark" && theme !== "light") {
+      theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    }
+    root.dataset.theme = theme;
+    root.classList.add("js");
+    document.addEventListener("error", function (e) {
+      if (e.target.matches && e.target.matches(".shot img")) e.target.parentElement.classList.add("is-missing");
+    }, true);
+  })();
+link(rel="stylesheet", href="/static/css/site.css")
+each size in [57, 60, 72, 76, 114, 120, 144, 152, 180]
+  link(rel="apple-touch-icon", sizes=`${size}x${size}`, href=`/static/favicon/apple-icon-${size}x${size}.png`)
+each size in [32, 96, 16]
+  link(rel="icon", type="image/png", sizes=`${size}x${size}`, href=`/static/favicon/favicon-${size}x${size}.png`)
+link(rel="manifest", href="/static/favicon/manifest.json")
+meta(name="msapplication-TileColor", content="#ffffff")
+meta(name="msapplication-TileImage", content="/static/favicon/ms-icon-144x144.png")

@@ -1,0 +1,44 @@
+/* The rank 1 viewer on a map page, in place of the screenshot */
+.rank1-start { width: 100%; padding: 0; border: 0; font: inherit; text-align: left; cursor: pointer; }
+.rank1-start:hover .play { background: #121214; }
+.rank1-start.is-missing::after { content: none; }
+.rank1 { user-select: none; background: #000; color: #fff; }
+.rank1 .stage { position: absolute; inset: 0; cursor: pointer; }
+.rank1 canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.rank1 .note { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; text-align: center; pointer-events: none; }
+.rank1 .controls { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; align-items: center; height: 40px; padding: 0 6px; border-radius: 8px; background: rgba(18, 18, 20, 0.72); font-size: 0.8125rem; font-variant-numeric: tabular-nums; transition: opacity 0.15s; }
+.rank1 .hint { position: absolute; left: 8px; top: 8px; padding: 4px 10px; border-radius: 6px; background: rgba(18, 18, 20, 0.72); font-size: 0.8125rem; pointer-events: none; transition: opacity 0.15s; }
+.rank1 [hidden] { display: none; }
+.rank1.is-idle .hint, .rank1.is-idle .controls { opacity: 0; pointer-events: none; }
+.rank1.is-idle .stage { cursor: none; }
+.rank1 .controls button { display: grid; place-items: center; flex: none; width: 34px; height: 32px; padding: 0; border: 0; border-radius: 6px; background: none; color: #fff; font: inherit; cursor: pointer; }
+.rank1 .controls button:hover { background: rgba(255, 255, 255, 0.16); }
+.rank1 .controls button[aria-pressed="true"] { color: #f0a020; }
+.rank1 .controls svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.rank1 .controls .solid { fill: currentColor; stroke: none; }
+.rank1 .controls .speed { width: 44px; }
+.rank1 .volume { flex: none; appearance: none; width: 64px; height: 32px; margin: 0 8px 0 2px; padding: 0; border: 0; background: linear-gradient(90deg, #f0a020 var(--volume, 0%), rgba(255, 255, 255, 0.28) 0) center / 100% 4px no-repeat; cursor: pointer; touch-action: none; }
+.rank1 .volume::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; border: 0; border-radius: 50%; background: #fff; }
+.rank1 .volume::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: #fff; }
+.rank1 .volume::-moz-range-track { background: none; }
+.rank1 .clock { flex: none; min-width: 58px; padding-left: 4px; }
+.rank1 .line { position: relative; flex: 1; align-self: stretch; min-width: 40px; margin: 0 10px 0 6px; cursor: pointer; touch-action: none; }
+.rank1 .line:focus-visible { outline-offset: -2px; }
+.rank1 .line::before, .rank1 .done { content: ""; position: absolute; left: 0; top: 18px; height: 4px; border-radius: 2px; }
+.rank1 .line::before { right: 0; background: rgba(255, 255, 255, 0.28); }
+.rank1 .done { width: 0; background: #f0a020; }
+.rank1 .mark { position: absolute; top: 14px; width: 2px; height: 12px; margin-left: -1px; background: #fff; }
+.rank1 .knob { position: absolute; top: 14px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: #fff; }
+.rank1:fullscreen { border-radius: 0; }
+.rank1:fullscreen .controls { left: 0; right: 0; width: min(864px, 100% - 24px); margin: 0 auto; bottom: 12px; }
+@media (max-width: 460px) {
+  .rank1 .controls { left: 4px; right: 4px; bottom: 4px; padding: 0 2px; }
+  .rank1 .controls button { width: 30px; }
+  .rank1 .controls .speed { width: 36px; }
+  .rank1 .clock { min-width: 52px; }
+  /* No room in the row: above the sound button once the sound is on */
+  .rank1 .volume { position: absolute; right: 2px; bottom: 44px; width: 132px; height: 36px; margin: 0; border: solid transparent; border-width: 0 12px; border-radius: 8px; background-color: rgba(18, 18, 20, 0.72); background-origin: content-box; background-clip: border-box; }
+  .rank1 .volume { display: none; }
+  .rank1 [aria-pressed="true"] + .volume, .rank1 .volume:focus { display: block; }
+}
+@media (prefers-reduced-motion: reduce) { .rank1 .controls { transition: none; } }

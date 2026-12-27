@@ -20,16 +20,37 @@ var mysqlOptions = {
     database: process.env.MYSQL_DATABASE,
 };
 
-exports.getCacheOrUpdate = async function (key, connection, query, params = []) {
-    const val = dbCache.get(key);
+let pool = null;
 
-    if (val === undefined) {
-        const [updatedValue] = await connection.execute(query, params);
-        dbCache.set(key, updatedValue);
-        return updatedValue;
-    } else {
-        return val;
+exports.query = async function (query, params = []) {
+    pool ??= mysql.createPool({ ...mysqlOptions, connectionLimit: 5, maxIdle: 0, idleTimeout: 60000 });
+    const [rows] = await pool.execute(query, params);
+    return rows;
+};
+
+const running = new Map();
+
+exports.cachedQuery = async function (query, params = []) {
+    const key = JSON.stringify([query, params]);
+    const cached = dbCache.get(key);
+    if (cached !== undefined) {
+        return cached;
     }
+    if (!running.has(key)) {
+        const result = exports.query(query, params)
+            .then((rows) => {
+                dbCache.set(key, rows);
+                return rows;
+            })
+            .finally(() => running.delete(key));
+        running.set(key, result);
+    }
+    return running.get(key);
+};
+
+exports.cachedQueries = async function (queries) {
+    const entries = Object.entries(queries).map(async ([name, args]) => [name, await exports.cachedQuery(...args)]);
+    return Object.fromEntries(await Promise.all(entries));
 };
 
 exports.newMysqlConn = async function () {

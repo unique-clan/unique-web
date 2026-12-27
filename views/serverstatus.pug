@@ -1,78 +1,90 @@
 extends layout
 
+mixin playerCount(players)
+  - var count = countPlayers(players)
+  span.player-count
+    if count.playing
+      strong #{count.playing} playing
+    if count.spectating
+      = (count.playing ? ", " : "") + count.spectating + " spectating"
+    if count.connecting
+      = (count.playing || count.spectating ? ", " : "") + count.connecting + " connecting"
+    unless players.length
+      | Empty
+
+mixin playerNames(players)
+  ul.player-names
+    each player in players
+      li(data-name=player.name.toLowerCase())
+        img.flag(src=`/static/img/twflags/${player.flag}.png`, alt=player.flag === "default" ? "" : player.flag)
+        if isConnecting(player)
+          span.muted Connecting
+        else
+          +playerLink(player.name)
+        if player.clan
+          span.muted(title=player.clan)= player.clan
+
 block content
-  main
-    br
-    br
-    br
-    br
-    section.hero.is-dark
-      .hero-body
-        .container
-          h1.title Serverstatus
-          nav.breadcrumb.rank-nav
-            ul
-              each location in locations
-                li
-                  a(href='#'+location.name)= location.name   
-    section.section
-      .container
-        each location in locations
-          span.rank-anchor(id=location.name)
-          .location-section
-            .level.location-header
-              .level-left
-                .level-item
-                  h2.title.is-4= location.name
-              .level-right
-                if location.sponsor
-                  .level-item
-                    p.has-text-grey
-                      | Sponsored by 
-                      strong= location.sponsor          
-            if location.servers && location.servers.length > 0
-              .columns.is-multiline
-                each server in location.servers.filter(s => !s.password).sort((a, b) => ((b.players ? b.players.length : 0) - (a.players ? a.players.length : 0)) || (a.name > b.name ? 1 : -1))
-                  .column.is-full-tablet.is-half-desktop.is-one-third-widescreen
-                    .card.server-card
-                      .card-content
-                        .server-header
-                          .server-title
-                            h3.title.is-6.server-name= server.name
-                            .server-status.is-online
-                              span.status-dot
-                              span.status-text Online
-                          .server-meta
-                            .meta-item
-                              span.icon.has-text-grey-light
-                                i.fas.fa-map
-                              span.meta-text= server.map
-                            .meta-item
-                              span.icon.has-text-grey-light
-                                i.fas.fa-users
-                              span.meta-text #{server.players ? server.players.length : 0} / #{server.maxclients}                        
-                        if server.players && server.players.length > 0
-                          .players-list
-                            table.table.is-narrow.is-fullwidth.is-hoverable
-                              thead
-                                tr
-                                  th.flag-col
-                                  th Player
-                                  th Clan
-                              tbody
-                                each player in server.players
-                                  tr
-                                    td.flag-col
-                                      img.flag-img(src='/static/img/twflags/'+player.flag+'.png' alt=player.flag)
-                                    td.player-name= player.name
-                                    td.player-clan= player.clan                      
-                      .card-footer
-                        .card-footer-item.server-address
-                          span.icon.has-text-grey-light
-                            i.fas.fa-server
-                          span #{server.ip}:#{server.port}
-            else
-              .notification.is-light.has-text-centered
-                p.has-text-grey No servers currently running in this location            
-            unless location === locations[locations.length - 1]
-              hr.location-divider
+  -
+    var fullNames = { GER: "Germany", CAN: "Canada", USA: "United States" }
+    var isConnecting = p => p.name === "(connecting)"
+    var isSpectating = p => p.spectating && !isConnecting(p)
+    var countPlayers = players => {
+      var connecting = players.filter(isConnecting).length, spectating = players.filter(isSpectating).length
+      return { connecting, spectating, playing: players.length - connecting - spectating }
+    }
+    var groups = locations.map(l => ({
+      name: l.name,
+      sponsor: l.sponsor,
+      servers: l.servers.filter(s => !s.password).sort((a, b) => b.players.length - a.players.length || a.port - b.port),
+    }))
+    var servers = groups.flatMap(g => g.servers)
+    var online = servers.flatMap(s => s.players)
+  .page-head
+    div
+      h1 Servers
+      p.muted
+        if online.length
+          +playerCount(online)
+        else
+          | No players
+        |  on #{servers.length} #{servers.length === 1 ? "server" : "servers"} right now
+
+  if online.length > 20
+    .search.player-filter
+      input(type="search", placeholder="Find a player", aria-label="Find a player", autocomplete="off", data-player-filter)
+    p.muted(role="status", data-player-filter-empty, hidden) Nobody with that name is online.
+
+  each group in groups
+    section.location(id=group.name)
+      header
+        h2= fullNames[group.name] || group.name
+        if group.servers.length
+          +playerCount(group.servers.flatMap(s => s.players))
+        if group.sponsor
+          p.sponsor Sponsored by #[strong= group.sponsor]
+      if group.servers.length
+        ul.servers
+          each server in group.servers
+            - var address = `${server.ip}:${server.port}`
+            - var spectators = server.players.filter(isSpectating)
+            li.card.server
+              .server-head
+                h3
+                  +mapLink(server.map)
+                +playerCount(server.players)
+              if server.name !== `Unique Race ${group.name}`
+                p.meta= server.name
+              if server.players.length
+                .player-box(role="region", aria-label="Players on " + server.map, tabindex=server.players.length > 12 ? "0" : false)
+                  if spectators.length < server.players.length
+                    +playerNames(server.players.filter(p => !isSpectating(p)))
+                  if spectators.length
+                    .spectators
+                      p Spectating
+                      +playerNames(spectators)
+              button.address(type="button", data-copy=address, title="Copy address")
+                code= address
+                +icon("copy")
+      else
+        p.muted No servers are running here right now.

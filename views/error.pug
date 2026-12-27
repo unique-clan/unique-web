@@ -1,14 +1,13 @@
 extends layout
 
 block content
-  main
-    br
-    section.section
-      .container
-        .box
-          .content
-            h1.has-text-centered= message
-            hr
-            h3.has-text-centered Status: #{error.status}
-            if error.stack
-              pre #{error.stack}
+  - var notFound = error.status === 404
+  .page-head
+    div
+      h1= heading ? heading : notFound ? "Page not found" : "Something went wrong"
+      p.muted= hint ? hint : notFound ? "This page, map or player doesn't exist. Check the spelling, or search for it." : "The page couldn't be loaded. Try again in a minute."
+  .actions
+    a.btn(href="/maps") Browse maps
+    a.btn(href="/ranks") See ranks
+  if error.stack && !notFound
+    pre.section(style="overflow-x: auto")= error.stack

@@ -3,18 +3,14 @@
   "version": "1.0.0",
   "private": true,
   "engines": {
-    "node": ">=8.0.0"
+    "node": ">=20.9.0"
   },
   "main": "./bin/www.js",
   "scripts": {
     "start": "node ./bin/www.js"
   },
   "dependencies": {
-    "bcrypt": "^6.0.0",
-    "body-parser": "^2.3.0",
-    "bulma": "^1.0.4",
     "content-disposition": "^1.0.1",
-    "cookie-parser": "^1.4.7",
     "debug": "~4.4.3",
     "dotenv": "^17.4.1",
     "escape-html": "^1.0.3",
@@ -23,8 +19,8 @@
     "morgan": "^1.11.0",
     "mysql2": "^3.20.0",
     "node-cache": "^5.1.2",
-    "node-thumbnail": "^0.15.0",
     "pug": "3.0.4",
-    "serve-favicon": "~2.5.1"
+    "serve-favicon": "~2.5.1",
+    "sharp": "^0.35.6"
   }
 }

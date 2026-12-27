@@ -120,6 +120,7 @@ class ServerStatus {
                                         name: client.name,
                                         clan: client.clan || "",
                                         country: client.country,
+                                        spectating: client.is_player === false,
                                         flag: this.twFlags[client.country] || "default"
                                     })).sort((a, b) => 
                                         a.name.toLowerCase() > b.name.toLowerCase() ? 1 : -1

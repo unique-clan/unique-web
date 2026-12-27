@@ -1,276 +1,94 @@
 extends layout
 
-include templates/mixins.pug
-
 block content
-  main
-    br
-    br
-    br
-    br
-    section.hero.is-dark
-      .hero-body
-        .container
-          .columns
-            .column.is-9
-              h1.title Unique Race Ranks
-            .column
-              form(action='/ranks/search')
-                field
-                  p.control.has-icons-right
-                    input.input.warning-dark-input(type="text", placeholder="Player search", name="search", autocomplete="off")
-                    span.icon.is-small.is-right
-                      i.fa.fa-search
-          nav.breadcrumb.rank-nav
-            ul
-              li
-                a(href='#short') Short
-              li
-                a(href='#middle') Middle
-              li
-                a(href='#long') Long
-              li
-                a(href='#fastcap') Fastcap
-    section.section
-      .container
-        article.tile.is-child.notification.is-white.table-links
-          p.title.mb-4 Ranks for #{name} (#{totalMapFinishedCount}/#{totalMapCount} Maps)
-          .columns
-            .column
-              p.subtitle 🥇 Map Records: 
-                if mapRecords
-                  b #{mapRecords.recordsCount}
-                  |  (ranked 
-                  b #{mapRecords.rank}
-                  |  of all tees)
-                else
-                  b 0
-            .column
-              p.subtitle 🏆 Points: 
-                if playerPoints
-                  b #{playerPoints.Points}
-                  |  (ranked 
-                  b #{playerPoints.rank}
-                  |  of all tees)
-                else
-                  b 0
-          p.title.is-4.mb-4 Record History
-          if lastRecords.length < 1
-            if mapRecords
-              p Sorry, we couldn't find any recent map records of this player.
-            else
-              p This player holds no map records.
-          else
-            .horizontal-scroll.latest-records-table
-              table.table.is-narrow.is-striped.is-hoverable.is-fullwidth
-                thead
-                  tr
-                    th Date
-                    th Map
-                    th Time
-                tbody
-                  each x in lastRecords
-                    tr
-                      td= x.Timestamp.toISOString().replace(/T/, ' ').replace(/\..+/, '')
-                      td
-                        a(href='/map/'+encodeURIComponent(x.Map))= x.Map
-                      td= formatTime(x.Time)
-          br
-          span.rank-anchor#short
-          p.title.is-4.mb-4 Short Ranks (#{shortMapFinishedCount}/#{numShortMaps} Maps)
-          .columns
-            .column
-              p.subtitle 🥇 Map Records: 
-                if shortMapRecords
-                  b #{shortMapRecords.recordsCount}
-                  |  (ranked 
-                  b #{shortMapRecords.rank}
-                  |  of all tees)
-                else
-                  b 0
-            .column
-              p.subtitle 🏆 Points: 
-                if shortPoints
-                  b #{shortPoints.Points}
-                  |  (ranked 
-                  b #{shortPoints.rank}
-                  |  of all tees)
-                else
-                  b 0
-          if shortMapList.length
-            .horizontal-scroll
-              table.table.is-narrow.is-striped.is-hoverable.is-fullwidth.is-bordered#short-table
-                thead
-                  tr
-                    th Map
-                    th Time
-                    th Rank
-                    th Map Points
-                tbody
-                  each x in shortMapList
-                    tr
-                      td
-                        a(href='/map/'+encodeURIComponent(x.Map))= x.Map
-                      td= formatTime(x.playerTime)
-                      td(data-order=x.Rank)= x.Rank
-                      td= x.Points
-          .unfinished-maps
-            if unfinishedShort.length
-              input(type='checkbox' id='showmoreShort' style='display:none;' autocomplete='off')
-              p
-                b Unfinished&nbsp;Maps:&ensp;
-                each x, i in unfinishedShort
-                  a.unobstrusive(href='/map/'+encodeURIComponent(x.Map))= x.Map
-                  if i != unfinishedShort.length-1
-                    | ,&ensp;
-              label(for='showmoreShort') SHOW ALL
-          span.rank-anchor#middle
-          p.title.is-4.mb-4 Middle Ranks (#{middleMapFinishedCount}/#{numMiddleMaps} Maps)
-          .columns
-            .column
-              p.subtitle 🥇 Map Records: 
-                if middleMapRecords
-                  b #{middleMapRecords.recordsCount}
-                  |  (ranked 
-                  b #{middleMapRecords.rank}
-                  |  of all tees)
-                else
-                  b 0
-            .column
-              p.subtitle 🏆 Points: 
-                if middlePoints
-                  b #{middlePoints.Points}
-                  |  (ranked 
-                  b #{middlePoints.rank}
-                  |  of all tees)
-                else
-                  b 0
-          if middleMapList.length
-            .horizontal-scroll
-              table.table.is-narrow.is-striped.is-hoverable.is-fullwidth.is-bordered#middle-table
-                thead
-                  tr
-                    th Map
-                    th Time
-                    th Rank
-                    th Map Points
-                tbody
-                  each x in middleMapList
-                    tr
-                      td
-                        a(href='/map/'+encodeURIComponent(x.Map))= x.Map
-                      td= formatTime(x.playerTime)
-                      td(data-order=x.Rank)= x.Rank
-                      td= x.Points
-          .unfinished-maps
-            if unfinishedMiddle.length
-              input(type='checkbox' id='showmoreMiddle' style='display:none;' autocomplete='off')
-              p
-                b Unfinished&nbsp;Maps:&ensp;
-                each x, i in unfinishedMiddle
-                  a.unobstrusive(href='/map/'+encodeURIComponent(x.Map))= x.Map
-                  if i != unfinishedMiddle.length-1
-                    | ,&ensp;
-              label(for='showmoreMiddle') SHOW ALL
-          span.rank-anchor#long
-          p.title.is-4.mb-4 Long Ranks (#{longMapFinishedCount}/#{numLongMaps} Maps)
-          .columns
-            .column
-              p.subtitle 🥇 Map Records: 
-                if longMapRecords
-                  b #{longMapRecords.recordsCount}
-                  |  (ranked 
-                  b #{longMapRecords.rank}
-                  |  of all tees)
-                else
-                  b 0
-            .column
-              p.subtitle 🏆 Points: 
-                if longPoints
-                  b #{longPoints.Points}
-                  |  (ranked 
-                  b #{longPoints.rank}
-                  |  of all tees)
-                else
-                  b 0
-          if longMapList.length
-            .horizontal-scroll
-              table.table.is-narrow.is-striped.is-hoverable.is-fullwidth.is-bordered#long-table
-                thead
-                  tr
-                    th Map
-                    th Time
-                    th Rank
-                    th Map Points
-                tbody
-                  each x in longMapList
-                    tr
-                      td
-                        a(href='/map/'+encodeURIComponent(x.Map))= x.Map
-                      td= formatTime(x.playerTime)
-                      td(data-order=x.Rank)= x.Rank
-                      td= x.Points
-          .unfinished-maps
-            if unfinishedLong.length
-              input(type='checkbox' id='showmoreLong' style='display:none;' autocomplete='off')
-              p
-                b Unfinished&nbsp;Maps:&ensp;
-                each x, i in unfinishedLong
-                  a.unobstrusive(href='/map/'+encodeURIComponent(x.Map))= x.Map
-                  if i != unfinishedLong.length-1
-                    | ,&ensp;
-              label(for='showmoreLong') SHOW ALL
-          span.rank-anchor#fastcap
-          p.title.is-4.mb-4 Fastcap Ranks (#{fastcapMapFinishedCount}/#{numFastcapMaps} Maps)
-          .columns
-            .column
-              p.subtitle 🥇 Map Records: 
-                if fastcapMapRecords
-                  b #{fastcapMapRecords.recordsCount}
-                  |  (ranked 
-                  b #{fastcapMapRecords.rank}
-                  |  of all tees)
-                else
-                  b 0
-            .column
-              p.subtitle 🏆 Points: 
-                if fastcapPoints
-                  b #{fastcapPoints.Points}
-                  |  (ranked 
-                  b #{fastcapPoints.rank}
-                  |  of all tees)
-                else
-                  b 0
-          if fastcapMapList.length
-            .horizontal-scroll
-              table.table.is-narrow.is-striped.is-hoverable.is-fullwidth.is-bordered#fastcap-table
-                thead
-                  tr
-                    th Map
-                    th Time
-                    th Rank
-                    th Map Points
-                tbody
-                  each x in fastcapMapList
-                    tr
-                      td
-                        a(href='/map/'+encodeURIComponent(x.Map))= x.Map
-                      td= formatTime(x.playerTime)
-                      td(data-order=x.Rank)= x.Rank
-                      td= x.Points
-          .unfinished-maps
-            if unfinishedFastcap.length
-              input(type='checkbox' id='showmoreFastcap' style='display:none;' autocomplete='off')
-              p
-                b Unfinished&nbsp;Maps:&ensp;
-                each x, i in unfinishedFastcap
-                  a.unobstrusive(href='/map/'+encodeURIComponent(x.Map))= x.Map
-                  if i != unfinishedFastcap.length-1
-                    | ,&ensp;
-              label(for='showmoreFastcap') SHOW ALL
+  -
+    var categories = [
+      { id: "short", label: "Short", finished: shortMapFinishedCount, count: numShortMaps, records: shortMapRecords, points: shortPoints, maps: shortMapList, unfinished: unfinishedShort },
+      { id: "middle", label: "Middle", finished: middleMapFinishedCount, count: numMiddleMaps, records: middleMapRecords, points: middlePoints, maps: middleMapList, unfinished: unfinishedMiddle },
+      { id: "long", label: "Long", finished: longMapFinishedCount, count: numLongMaps, records: longMapRecords, points: longPoints, maps: longMapList, unfinished: unfinishedLong },
+      { id: "fastcap", label: "Fastcap", finished: fastcapMapFinishedCount, count: numFastcapMaps, records: fastcapMapRecords, points: fastcapPoints, maps: fastcapMapList, unfinished: unfinishedFastcap },
+    ]
+    var summary = [{ label: "All maps", finished: totalMapFinishedCount, count: totalMapCount, records: mapRecords, points: playerPoints }].concat(categories)
+  .page-head
+    div
+      h1= name
+      p.muted Finished #{totalMapFinishedCount} of #{totalMapCount} maps
+    +searchForm("/ranks/search", "Find a player", "", true)
 
-block scripts
-  script(src="/static/js/jquery.dataTables.js")
-  script(src="/static/js/dataTables.bulma.js")
-  script(src="/static/js/sort.js")
-  script(src="/static/js/showmore.js")
+  .card
+    .table-wrap
+      table.two-line.summary
+        thead
+          tr
+            th(scope="col") Category
+            th.num(scope="col") Finished
+            th.num(scope="col") Records
+            th.num(scope="col") Rank by records
+            th.num(scope="col") Points
+            th.num(scope="col") Rank by points
+        tbody
+          each row in summary
+            tr
+              th(scope="row")= row.label
+              td.num #{row.finished}/#{row.count}
+              td.num(data-label="Records")= row.records ? row.records.recordsCount : 0
+              td.num.muted= row.records ? `#${row.records.rank}` : "–"
+              td.num(data-label="Points")= row.points ? row.points.Points : 0
+              td.num.muted= row.points ? `#${row.points.rank}` : "–"
+
+  section.card.section
+    .section-head
+      h2 Latest records
+    if lastRecords.length
+      +scrollTable("Latest records")
+        thead
+          tr
+            th(scope="col") Date
+            th(scope="col") Map
+            th.num(scope="col") Time
+        tbody
+          each record in lastRecords
+            tr
+              td.muted.nowrap.when
+                +date(record.Timestamp, true)
+              td.name
+                +mapLink(record.Map)
+              td.num= formatTime(record.Time)
+    else if mapRecords
+      p.muted No recent map records from this player.
+    else
+      p.muted This player holds no map records.
+
+  section.card.section
+    .section-head
+      h2 Times by map
+    +tabs("Map category", categories)
+    each category in categories
+      section.panel(id=category.id, role="tabpanel", aria-labelledby=`tab-${category.id}`)
+        h2= category.label
+        if category.maps.length
+          .table-wrap.scroll.scroll-lg(role="region", aria-label=`${category.label} times`, tabindex="0")
+            table.sortable.two-line
+              thead
+                tr
+                  th(scope="col") Map
+                  th.num(scope="col") Time
+                  th.num(scope="col") Rank
+                  th.num(scope="col") Points
+              tbody
+                each row in category.maps
+                  tr
+                    td.name
+                      +mapLink(row.Map)
+                    td.num(data-sort=row.playerTime)= formatTime(row.playerTime)
+                    td.num.where(data-label="Rank")= row.Rank
+                    td.num.when(data-label="Points")= row.Points
+        else
+          p.muted No finished maps in this category yet.
+        if category.unfinished.length
+          details
+            summary Unfinished maps (#{category.unfinished.length})
+            ul.name-list
+              each row in category.unfinished
+                li
+                  +mapLink(row.Map)

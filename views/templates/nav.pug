@@ -1,24 +1,21 @@
-header
-  nav.navbar.is-fixed-top(role='navigation', aria-label='main navigation')
-    .container
-      .navbar-brand
-        a.navbar-item(href='/')
-          img(src='/static/img/logo.png', alt='Unique - Be smart, be Unique!')
-        button.button.navbar-burger(data-target='navMenu')
-          span
-          span
-          span
-      #navMenu.navbar-menu
-        .navbar-start
-          a.navbar-item(href='/member') Members
-          a.navbar-item(href='/serverstatus') Serverstatus
-          a.navbar-item(href='/apply') Apply
-          a.navbar-item(href='/submit') Submit Map
-          a.navbar-item(href='/tournaments') Tournaments
-          a.navbar-item(href='/ranks') Ranks
-          a.navbar-item(href='/maps') Maps
-        .navbar-end
-          .navbar-item
-            button#darkModeToggle.button.is-small
-              span.icon
-                i.fas.fa-moon
+-
+  var current = path || ""
+  var links = [
+    ["Ranks", "/ranks", /^\/ranks/, "ranks"],
+    ["Maps", "/maps", /^\/(maps|map|mapper|submit)(\/|$)/, "maps"],
+    ["Servers", "/serverstatus", /^\/serverstatus/, "servers"],
+    ["Tournaments", "/tournaments", /^\/tournaments/, "tournaments"],
+    ["Members", "/member", /^\/member/, "members"],
+  ]
+header.site-header
+  .wrap
+    a.brand(href="/")
+      img(src="/static/img/logo.png", alt="Unique home", width=88, height=32)
+    nav.site-nav(aria-label="Main")
+      each link in links
+        a(href=link[1], aria-current=link[2].test(current) ? "page" : false)
+          +icon(link[3])
+          span= link[0]
+    button#themeToggle.icon-btn.theme-btn(type="button", aria-label="Switch between light and dark")
+      +icon("moon")
+      +icon("sun")

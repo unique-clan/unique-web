@@ -1,0 +1,3153 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 78da425..3bae9fa 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1236,6 +1236,7 @@ dependencies = [
+  "libtw2-gamenet-spec",
+  "libtw2-gamenet-teeworlds-0-6",
+  "libtw2-gamenet-teeworlds-0-7",
++ "libtw2-huffman",
+  "libtw2-logger",
+  "libtw2-map",
+  "libtw2-net",
+diff --git a/snapshot/src/snap.rs b/snapshot/src/snap.rs
+index dd29eed..f1c1d26 100644
+--- a/snapshot/src/snap.rs
++++ b/snapshot/src/snap.rs
+@@ -594,6 +594,18 @@ impl Snap {
+             next_type_id,
+         }
+     }
++    /// Recycle the snap to build the one after `latest`.
++    ///
++    /// Uses the extended item types of `latest`, so that an ID never stands
++    /// for different types in two snaps that a delta is created between.
++    pub fn recycle_after(mut self, latest: &Snap) -> Builder {
++        self.extended_types.clone_from(&latest.extended_types);
++        let mut builder = self.recycle();
++        if let Some(&max) = builder.snap.extended_types.values().max() {
++            builder.next_type_id = max + 1;
++        }
++        builder
++    }
+ }
+ 
+ pub struct Items<'a> {
+@@ -692,6 +704,10 @@ impl Delta {
+         } in to.items()
+         {
+             let from_data = from.item(raw_type_id, id);
++            // Items that aren't mentioned stay as they are
++            if from_data == Some(data) {
++                continue;
++            }
+             let out_delta = self.prepare_update_item(raw_type_id, id, data.len());
+             create_item_delta(from_data, data, out_delta)
+                 .unwrap_or_else(|_| panic!(
+diff --git a/teehistorian/src/raw.rs b/teehistorian/src/raw.rs
+index dfa0879..d2bb6cf 100644
+--- a/teehistorian/src/raw.rs
++++ b/teehistorian/src/raw.rs
+@@ -242,6 +242,9 @@ impl Reader {
+ 
+         Ok(Some(match item {
+             format::Item::TickSkip(i) => {
++                // An explicit tick skip resets the implicit tick detection,
++                // see `doc/teehistorian.md`.
++                self.prev_player_cid = None;
+                 let old_tick = self.tick;
+                 let dt = i.dt.try_i32().ok_or(format::Error::TickOverflow)?;
+                 self.tick = self
+diff --git a/tools/Cargo.toml b/tools/Cargo.toml
+index e93e904..e514641 100644
+--- a/tools/Cargo.toml
++++ b/tools/Cargo.toml
+@@ -20,6 +20,7 @@ libtw2-gamenet-ddnet = { path = "../gamenet/ddnet/" }
+ libtw2-gamenet-spec = { path = "../gamenet/spec/" }
+ libtw2-gamenet-teeworlds-0-6 = { path = "../gamenet/teeworlds-0.6/" }
+ libtw2-gamenet-teeworlds-0-7 = { path = "../gamenet/teeworlds-0.7/" }
++libtw2-huffman = { path = "../huffman/" }
+ libtw2-logger = { path = "../logger/" }
+ libtw2-map = { path = "../map/" }
+ libtw2-net = { path = "../net/" }
+diff --git a/tools/src/bin/demo_preview.rs b/tools/src/bin/demo_preview.rs
+new file mode 100644
+index 0000000..678157e
+--- /dev/null
++++ b/tools/src/bin/demo_preview.rs
+@@ -0,0 +1,316 @@
++//! Turns a demo into a compact form that the browser preview can draw directly.
++//!
++//! Output: `u32` length of the JSON part, the JSON (padded to four bytes with
++//! spaces), then the characters as little-endian `i32` rows, see `FIELDS`.
++
++use libtw2_demo::ddnet::Chunk;
++use libtw2_demo::ddnet::DemoReader;
++use libtw2_gamenet_ddnet::enums::Sound;
++use libtw2_gamenet_ddnet::msg::Game;
++use libtw2_gamenet_ddnet::snap_obj::SnapObj;
++use libtw2_gamenet_ddnet::snap_obj::GAMEINFOFLAG2_HUD_HEALTH_ARMOR;
++use libtw2_gamenet_ddnet::snap_obj::GAMESTATEFLAG_RACETIME;
++use libtw2_gamenet_ddnet::Protocol;
++use libtw2_warn as warn;
++use serde_json::json;
++use serde_json::Value;
++use std::collections::HashMap;
++use std::env;
++use std::error::Error;
++use std::fs::File;
++use std::io::BufReader;
++use std::io::BufWriter;
++use std::io::Write;
++use std::process;
++
++/// x, y, vel_x, vel_y, packed state, hooked player, hook_x, hook_y, attack tick, aim x, aim y
++const FIELDS: usize = 11;
++
++fn text(ints: &[i32]) -> String {
++    let mut bytes = Vec::new();
++    for i in ints {
++        bytes.extend(i.to_be_bytes().iter().map(|b| b.wrapping_sub(128)));
++    }
++    // The last byte of the last integer always ends the string
++    bytes.pop();
++    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
++    String::from_utf8_lossy(&bytes[..end]).into_owned()
++}
++
++/// Presence of one player without gaps
++struct Track {
++    cid: u16,
++    from: i32,
++    last: i32,
++    rows: Vec<i32>,
++}
++
++/// Something that is visible from one tick to another
++struct Shown {
++    data: Value,
++    from: i32,
++    last: i32,
++}
++
++fn run(input: &str, output: &str) -> Result<(), Box<dyn Error>> {
++    let file = BufReader::new(File::open(input)?);
++    let mut demo = DemoReader::<Protocol>::new(file, &mut warn::Ignore)?;
++    let mut tick = 0;
++    let mut first = None;
++    let mut snap_tick = 0;
++    let mut active: HashMap<u16, Track> = HashMap::new();
++    let mut tracks: Vec<Track> = Vec::new();
++    let mut infos: HashMap<u16, Value> = HashMap::new();
++    let mut players = Vec::new();
++    let mut shots: HashMap<(u8, u16), Shown> = HashMap::new();
++    let mut done_shots = Vec::new();
++    let mut events = Vec::new();
++    let mut sounds = Vec::new();
++    // Type and subtype, whether it's there, and from when to when it was picked up
++    let mut pickups: HashMap<(i32, i32), (i32, i32, i32, Vec<[i32; 2]>)> = HashMap::new();
++    // Health, shields and ammo of the players, where the game shows them
++    let mut vitals = Vec::new();
++    let mut last_vitals: HashMap<u16, [i32; 3]> = HashMap::new();
++    let mut has_vitals = false;
++    let mut flags: Vec<[i32; 5]> = Vec::new();
++    let mut last_skid = 0;
++    let mut messages = Vec::new();
++    let mut teams = Vec::new();
++    let mut last_teams = Vec::new();
++    let mut timer = Vec::new();
++    let mut last_timer = None;
++    let mut local = -1;
++    let mut tuning = Value::Null;
++
++    while let Some(chunk) = demo.next_chunk(&mut warn::Ignore)? {
++        match chunk {
++            Chunk::Tick { tick: t, .. } => {
++                tick = t;
++                first.get_or_insert(t);
++            }
++            Chunk::Snapshot(objects) => {
++                let last_snap = std::mem::replace(&mut snap_tick, tick);
++                let mut start = Value::Null;
++                for (object, id) in objects {
++                    let id = *id;
++                    match object {
++                        SnapObj::Character(c) => {
++                            let core = &c.character_core;
++                            let continues = active.get(&id).map_or(false, |t| t.last >= tick - 5);
++                            if !continues {
++                                let new = Track { cid: id, from: tick, last: tick - 1, rows: Vec::new() };
++                                tracks.extend(active.insert(id, new));
++                            }
++                            let track = active.get_mut(&id).unwrap();
++                            // Skipped ticks look the same as the one before them
++                            while track.last < tick - 1 {
++                                let from = track.rows.len() - FIELDS;
++                                track.rows.extend_from_within(from..);
++                                track.last += 1;
++                            }
++                            // The game adds the sounds of air jumps and of turning around on its own
++                            if let Some(from) = track.rows.len().checked_sub(FIELDS) {
++                                let last = &track.rows[from..];
++                                if core.jumped & 2 != 0 && last[4] >> 3 & 1 == 0 {
++                                    sounds.push(json!([tick, Sound::PlayerAirjump as i32, core.x, core.y]));
++                                    events.push(json!([tick, "airjump", core.x, core.y, id]));
++                                }
++                                let turning = core.direction * core.vel_x < 0 && core.vel_x.abs() > 10 * 256;
++                                if turning && last[1] == core.y && core.vel_y == 0 && tick - last_skid > 5 {
++                                    last_skid = tick;
++                                    sounds.push(json!([tick, Sound::PlayerSkid as i32, core.x, core.y]));
++                                }
++                            }
++                            let state = (core.direction + 1)
++                                | (core.jumped & 3) << 2
++                                | ((core.hook_state > 0) as i32) << 4
++                                | (c.weapon & 7) << 5
++                                | (c.emote as i32 & 7) << 8
++                                | (c.player_flags & 0xffff) << 11;
++                            track.rows.extend_from_slice(&[
++                                core.x, core.y, core.vel_x, core.vel_y, state, core.hooked_player,
++                                core.hook_x, core.hook_y, c.attack_tick, 0, 0,
++                            ]);
++                            track.last = tick;
++                            let now = [c.health, c.armor, c.ammo_count];
++                            if last_vitals.insert(id, now) != Some(now) {
++                                vitals.push([tick, id as i32, now[0], now[1], now[2]]);
++                            }
++                        }
++                        SnapObj::DdnetCharacter(c) => {
++                            if let Some(track) = active.get_mut(&id).filter(|t| t.last == tick) {
++                                let n = track.rows.len();
++                                track.rows[n - 2] = c.target_x;
++                                track.rows[n - 1] = c.target_y;
++                            }
++                        }
++                        SnapObj::ClientInfo(i) => {
++                            let info = json!({
++                                "cid": id,
++                                "name": text(&i.name),
++                                "clan": text(&i.clan),
++                                "skin": text(&i.skin),
++                                "custom": i.use_custom_color != 0,
++                                "body": i.color_body,
++                                "feet": i.color_feet,
++                            });
++                            if infos.get(&id) != Some(&info) {
++                                players.push(json!({ "tick": tick, "info": info }));
++                                infos.insert(id, info);
++                            }
++                        }
++                        SnapObj::GameInfoEx(g) => has_vitals = g.flags2 & GAMEINFOFLAG2_HUD_HEALTH_ARMOR != 0,
++                        SnapObj::PlayerInfo(p) if p.local != 0 => local = p.client_id,
++                        SnapObj::GameInfo(g) if g.game_state_flags & GAMESTATEFLAG_RACETIME != 0 => {
++                            start = json!(-g.warmup_timer);
++                        }
++                        SnapObj::Projectile(p) => {
++                            let data = json!([0, p.start_tick.0, p.x, p.y, p.vel_x, p.vel_y, p.type_ as i32]);
++                            show(&mut shots, &mut done_shots, (0, id), data, tick);
++                        }
++                        SnapObj::Laser(l) => {
++                            let data = json!([1, l.start_tick.0, l.x, l.y, l.from_x, l.from_y, 0]);
++                            show(&mut shots, &mut done_shots, (1, id), data, tick);
++                        }
++                        SnapObj::Explosion(e) => events.push(json!([tick, "explosion", e.common.x, e.common.y])),
++                        SnapObj::Pickup(p) => {
++                            let known = pickups.entry((p.x, p.y)).or_insert_with(|| (p.type_, p.subtype, tick, Vec::new()));
++                            if known.2 != last_snap && known.2 != tick {
++                                known.3.push([known.2 + 1, tick]);
++                            }
++                            known.2 = tick;
++                        }
++                        SnapObj::Flag(f) => {
++                            // Team, position and from when to when it's there. Skipped ticks look like the one before.
++                            let known = flags.iter_mut().rev().find(|k| k[..3] == [f.team, f.x, f.y] && k[4] == last_snap);
++                            match known {
++                                Some(k) => k[4] = tick,
++                                None => flags.push([f.team, f.x, f.y, tick, tick]),
++                            }
++                        }
++                        SnapObj::SoundWorld(s) => {
++                            sounds.push(json!([tick, s.sound_id as i32, s.common.x, s.common.y]));
++                        }
++                        SnapObj::HammerHit(e) => {
++                            events.push(json!([tick, "hammer", e.common.x, e.common.y]));
++                            sounds.push(json!([tick, Sound::HammerHit as i32, e.common.x, e.common.y]));
++                        }
++                        SnapObj::Spawn(e) => {
++                            events.push(json!([tick, "spawn", e.common.x, e.common.y]));
++                            sounds.push(json!([tick, Sound::PlayerSpawn as i32, e.common.x, e.common.y]));
++                        }
++                        SnapObj::Death(e) => events.push(json!([tick, "death", e.common.x, e.common.y, e.client_id])),
++                        SnapObj::Finish(e) => events.push(json!([tick, "finish", e.common.x, e.common.y, id])),
++                        // The last value is the direction, as 256 per radian
++                        SnapObj::DamageInd(e) => events.push(json!([tick, "star", e.common.x, e.common.y, null, e.angle])),
++                        _ => {}
++                    }
++                }
++                if last_timer.as_ref() != Some(&start) {
++                    timer.push(json!([tick, start]));
++                    last_timer = Some(start);
++                }
++            }
++            Chunk::Message(message) => match message {
++                Game::SvChat(m) => messages.push(json!([
++                    tick, "chat", m.client_id, String::from_utf8_lossy(m.message), m.team
++                ])),
++                Game::SvBroadcast(m) => messages.push(json!([
++                    tick, "broadcast", -1, String::from_utf8_lossy(m.message)
++                ])),
++                Game::SvKillMsg(m) => messages.push(json!([tick, "kill", m.victim])),
++                Game::SvEmoticon(m) => messages.push(json!([tick, "emoticon", m.client_id, m.emoticon as i32])),
++                Game::SvRaceFinish(m) => messages.push(json!([tick, "finish", m.client_id, m.time])),
++                // Curvature and speed of bullets, shotgun pellets and grenades in hundredths
++                Game::SvTuneParams(m) => tuning = json!([
++                    [m.gun_curvature.0, m.gun_speed.0],
++                    [m.shotgun_curvature.0, m.shotgun_speed.0],
++                    [m.grenade_curvature.0, m.grenade_speed.0],
++                ]),
++                Game::SvTeamsState(m) => {
++                    if last_teams[..] != m.teams[..] {
++                        last_teams = m.teams.to_vec();
++                        teams.push(json!([tick, last_teams]));
++                    }
++                }
++                _ => {}
++            },
++            Chunk::Invalid => {}
++        }
++    }
++    let first = first.ok_or("The recording has nothing in this part")?;
++    tracks.extend(active.into_iter().map(|(_, t)| t));
++    tracks.sort_by_key(|t| (t.from, t.cid));
++    done_shots.extend(shots.into_iter().map(|(_, s)| finish(s)));
++
++    let mut offset = 0;
++    let mut list = Vec::new();
++    for t in &tracks {
++        list.push(json!({ "cid": t.cid, "from": t.from, "to": t.last, "offset": offset }));
++        offset += t.rows.len();
++    }
++    let mut head = serde_json::to_vec(&json!({
++        "start": first,
++        "end": tick,
++        "local": local,
++        "fields": FIELDS,
++        "tracks": list,
++        "players": players,
++        "shots": done_shots,
++        "events": events,
++        "sounds": sounds,
++        "pickups": pickups.iter().map(|(pos, p)| {
++            // Elsewhere nothing disappears, the demo only leaves out what is far away
++            let mut gone = if has_vitals { p.3.clone() } else { Vec::new() };
++            if has_vitals && p.2 != snap_tick {
++                gone.push([p.2 + 1, tick + 1]);
++            }
++            json!([p.0, p.1, pos.0, pos.1, gone])
++        }).collect::<Vec<_>>(),
++        "vitals": if has_vitals { vitals } else { Vec::new() },
++        "flags": flags,
++        "messages": messages,
++        "teams": teams,
++        "timer": timer,
++        "tuning": tuning,
++    }))?;
++    while head.len() % 4 != 0 {
++        head.push(b' ');
++    }
++    let mut out = BufWriter::new(File::create(output)?);
++    out.write_all(&(head.len() as u32).to_le_bytes())?;
++    out.write_all(&head)?;
++    for t in &tracks {
++        for v in &t.rows {
++            out.write_all(&v.to_le_bytes())?;
++        }
++    }
++    out.flush()?;
++    Ok(())
++}
++
++fn finish(s: Shown) -> Value {
++    json!([s.from, s.last, s.data])
++}
++
++fn show(shots: &mut HashMap<(u8, u16), Shown>, done: &mut Vec<Value>, key: (u8, u16), data: Value, tick: i32) {
++    if let Some(s) = shots.get_mut(&key) {
++        if s.data == data {
++            s.last = tick;
++            return;
++        }
++    }
++    done.extend(shots.insert(key, Shown { data, from: tick, last: tick }).map(finish));
++}
++
++fn main() {
++    let args: Vec<String> = env::args().collect();
++    if args.len() != 3 {
++        eprintln!("USAGE: {} <DEMO> <OUTPUT>", args[0]);
++        process::exit(1);
++    }
++    if let Err(err) = run(&args[1], &args[2]) {
++        eprintln!("{}", err);
++        process::exit(1);
++    }
++}
+diff --git a/tools/src/bin/teehistorian2demo.rs b/tools/src/bin/teehistorian2demo.rs
+index 2fc8436..8617da3 100644
+--- a/tools/src/bin/teehistorian2demo.rs
++++ b/tools/src/bin/teehistorian2demo.rs
+@@ -3,15 +3,23 @@ use libtw2_common::num::Cast;
+ use libtw2_demo::DemoKind;
+ use libtw2_demo::Writer;
+ use libtw2_gamenet_ddnet::enums::Emote;
++use libtw2_gamenet_ddnet::enums::Sound;
+ use libtw2_gamenet_ddnet::enums::Team;
++use libtw2_gamenet_ddnet::enums::Weapon;
+ use libtw2_gamenet_ddnet::enums::VERSION;
++use libtw2_gamenet_ddnet::enums::WEAPON_GRENADE;
+ use libtw2_gamenet_ddnet::enums::WEAPON_HAMMER;
++use libtw2_gamenet_ddnet::enums::WEAPON_NINJA;
++use libtw2_gamenet_ddnet::enums::WEAPON_PISTOL;
++use libtw2_gamenet_ddnet::enums::WEAPON_RIFLE;
++use libtw2_gamenet_ddnet::enums::WEAPON_SHOTGUN;
+ use libtw2_gamenet_ddnet::msg::game as game_ddnet;
+ use libtw2_gamenet_ddnet::msg::Game as GameDdnet;
+ use libtw2_gamenet_ddnet::snap_obj;
+ use libtw2_gamenet_ddnet::snap_obj::PlayerInput;
+ use libtw2_gamenet_teeworlds_0_7::msg::game as game7;
+ use libtw2_gamenet_teeworlds_0_7::msg::Game as Game7;
++use libtw2_map::Reader as MapReader;
+ use libtw2_packer::string_to_ints3;
+ use libtw2_packer::string_to_ints4;
+ use libtw2_packer::string_to_ints6;
+@@ -20,22 +28,512 @@ use libtw2_packer::IntUnpacker;
+ use libtw2_packer::Unpacker;
+ use libtw2_snapshot::snap;
+ use libtw2_snapshot::snap::MAX_SNAPSHOT_SIZE;
++use libtw2_teehistorian::format::Error as FormatError;
+ use libtw2_teehistorian::Buffer;
++use libtw2_teehistorian::Error as ReadError;
+ use libtw2_teehistorian::Item;
+ use libtw2_teehistorian::Pos;
+ use libtw2_teehistorian::Reader;
+ use libtw2_warn::Ignore;
+ use libtw2_world::vec2;
++use serde_json::Value;
++use std::collections::HashMap;
+ use std::ffi::OsString;
+ use std::fs::File;
++use std::fs::OpenOptions;
+ use std::io::BufWriter;
++use std::io::Read;
++use std::io::Seek;
++use std::io::SeekFrom;
++use std::io::Write;
+ use std::path::Path;
++use std::path::PathBuf;
+ use std::process;
+ use vec_map::VecMap;
+ 
+ const TICKS_PER_SECOND: i32 = 50;
+ const GAMEINFO_CURVERSION: i32 = 8;
+ 
++const CHARACTER_PHYS_SIZE: f32 = 28.0;
++const HOOK_RETRACTED: i32 = -1;
++const HOOK_IDLE: i32 = 0;
++const HOOK_RETRACT_START: i32 = 1;
++const HOOK_RETRACT_END: i32 = 3;
++const HOOK_FLYING: i32 = 4;
++const HOOK_GRABBED: i32 = 5;
++
++const TILE_SOLID: u8 = 1;
++const TILE_NOHOOK: u8 = 3;
++const TILE_THROUGH_CUT: u8 = 5;
++const TILE_THROUGH: u8 = 6;
++const TILE_THROUGH_ALL: u8 = 66;
++const TILE_THROUGH_DIR: u8 = 67;
++const TILE_START: u8 = 33;
++const TILE_FINISH: u8 = 34;
++const TILE_SPAWN: u8 = 192;
++const TILE_SPAWN_BLUE: u8 = 194;
++const TILE_FLAG_RED: u8 = 195;
++const TILE_FLAG_BLUE: u8 = 196;
++
++/// How close players have to get to a flag, measured from the centers
++const FLAG_DISTANCE: f32 = 42.0;
++
++#[derive(Clone, Copy)]
++struct Tuning {
++    /// All values in the order in which the client is told them
++    all: [i32; 47],
++    gun_curvature: f32,
++    gun_speed: f32,
++    shotgun_curvature: f32,
++    shotgun_speed: f32,
++    grenade_curvature: f32,
++    grenade_speed: f32,
++    laser_reach: f32,
++    hook_length: f32,
++    hook_fire_speed: f32,
++    /// Whether hooks grab other players
++    player_hooking: bool,
++    /// Armor takes weapons away, except where it protects from damage
++    armor_strips: bool,
++    /// Weapons that players start with
++    spawn_weapons: [bool; 6],
++    /// Whether there are weapons to pick up
++    pickups: bool,
++    /// Unique Race only has grenade launchers to pick up
++    unique: bool,
++    /// The race goes from one flag to the other
++    fastcap: bool,
++    /// Own grenades hurt, hearts and shields help against it, and ammo runs out
++    damage: bool,
++    /// Grenades disappear when their owner dies
++    kill_grenades: bool,
++    /// Ticks after a spawn until the first shot
++    spawn_reload: i32,
++}
++
++impl Default for Tuning {
++    fn default() -> Tuning {
++        Tuning {
++            gun_curvature: 1.25,
++            gun_speed: 2200.0,
++            shotgun_curvature: 1.25,
++            shotgun_speed: 2750.0,
++            grenade_curvature: 7.0,
++            grenade_speed: 1000.0,
++            laser_reach: 800.0,
++            hook_length: 380.0,
++            hook_fire_speed: 80.0,
++            player_hooking: true,
++            armor_strips: true,
++            spawn_weapons: SPAWN_WEAPONS,
++            pickups: true,
++            unique: false,
++            all: TUNE_PARAMS.map(|p| p.1),
++            fastcap: false,
++            damage: false,
++            kill_grenades: false,
++            spawn_reload: 0,
++        }
++    }
++}
++
++fn read_header_info(path: &Path) -> (Tuning, Option<String>, Option<String>) {
++    let mut tuning = Tuning::default();
++    let mut sha_hex = None;
++    let mut start_time = None;
++    let mut file = match File::open(path) {
++        Ok(f) => f,
++        Err(_) => return (tuning, sha_hex, start_time),
++    };
++    let mut head = vec![0u8; 64 * 1024];
++    let n = match file.read(&mut head) {
++        Ok(n) => n,
++        Err(_) => return (tuning, sha_hex, start_time),
++    };
++    if n < 17 {
++        return (tuning, sha_hex, start_time);
++    }
++    let end = match head[16..n].iter().position(|&b| b == 0) {
++        Some(pos) => 16 + pos,
++        None => return (tuning, sha_hex, start_time),
++    };
++    let json_val: Value = match serde_json::from_slice(&head[16..end]) {
++        Ok(v) => v,
++        Err(_) => return (tuning, sha_hex, start_time),
++    };
++    if let Some(s) = json_val.get("map_sha256").and_then(|v| v.as_str()) {
++        sha_hex = Some(s.to_string());
++    }
++    if let Some(s) = json_val.get("start_time").and_then(|v| v.as_str()) {
++        start_time = Some(s.to_string());
++    }
++    if let Some(t) = json_val.get("tuning").and_then(|v| v.as_object()) {
++        for (value, (name, _)) in tuning.all.iter_mut().zip(TUNE_PARAMS) {
++            if let Some(v) = t.get(name).and_then(|v| v.as_str()).and_then(|v| v.parse().ok()) {
++                *value = v;
++            }
++        }
++        let parse_f = |k: &str, default: f32| -> f32 {
++            t.get(k)
++                .and_then(|v| v.as_str().and_then(|s| s.parse::<f32>().ok()).or_else(|| v.as_f64().map(|x| x as f32)))
++                .map(|raw| raw / 100.0)
++                .unwrap_or(default)
++        };
++        tuning.gun_curvature = parse_f("gun_curvature", tuning.gun_curvature);
++        tuning.gun_speed = parse_f("gun_speed", tuning.gun_speed);
++        tuning.shotgun_curvature = parse_f("shotgun_curvature", tuning.shotgun_curvature);
++        tuning.shotgun_speed = parse_f("shotgun_speed", tuning.shotgun_speed);
++        tuning.grenade_curvature = parse_f("grenade_curvature", tuning.grenade_curvature);
++        tuning.grenade_speed = parse_f("grenade_speed", tuning.grenade_speed);
++        tuning.laser_reach = parse_f("laser_reach", tuning.laser_reach);
++        tuning.hook_length = parse_f("hook_length", tuning.hook_length);
++        tuning.hook_fire_speed = parse_f("hook_fire_speed", tuning.hook_fire_speed);
++        tuning.player_hooking = parse_f("player_hooking", 1.0) != 0.0;
++    }
++    let is_set = |k: &str| {
++        let value = json_val.get("config").and_then(|c| c.get(k)).and_then(|v| v.as_str());
++        value.map_or(false, |v| v != "0")
++    };
++    tuning.player_hooking &= !is_set("sv_solo_server");
++    tuning.armor_strips = !is_set("sv_health_and_ammo");
++    tuning.spawn_weapons[WEAPON_GRENADE as usize] = is_set("sv_fastcap") && !is_set("sv_no_weapons");
++    tuning.pickups = !is_set("sv_no_weapons");
++    tuning.fastcap = is_set("sv_fastcap");
++    tuning.damage = is_set("sv_health_and_ammo");
++    let gametype = json_val.get("config").and_then(|c| c.get("sv_gametype")).and_then(|v| v.as_str());
++    tuning.unique = matches!(gametype, Some("race") | Some("fastcap"));
++    // The rest as in https://github.com/unique-clan/unique-race
++    tuning.kill_grenades = tuning.fastcap || is_set("sv_kill_grenades");
++    if tuning.unique {
++        let delay = json_val.get("config").and_then(|c| c.get("sv_spawn_reload_delay")).and_then(|v| v.as_str());
++        tuning.spawn_reload = delay.and_then(|v| v.parse().ok()).unwrap_or(8);
++    }
++    (tuning, sha_hex, start_time)
++}
++
++fn sha256_hex(data: &[u8]) -> String {
++    // Square and cube roots of the first primes, as the standard defines the constants
++    let primes: Vec<u64> = (2..312).filter(|n| (2..*n).all(|d| n % d != 0)).collect();
++    let root_bits = |p: u64, power: u32| -> u32 {
++        // Largest x with x^power <= p * 2^(32 * power), its lower half is the fraction
++        let (mut low, mut high) = (0u128, 1u128 << 37);
++        while high - low > 1 {
++            let mid = (low + high) / 2;
++            // The comparison is split so that it fits into 128 bits
++            let fits = if power == 2 {
++                mid * mid <= (p as u128) << 64
++            } else {
++                mid * mid * mid <= (p as u128) << 96
++            };
++            if fits { low = mid } else { high = mid }
++        }
++        low as u32
++    };
++    let k: Vec<u32> = primes[..64].iter().map(|&p| root_bits(p, 3)).collect();
++    let mut h: Vec<u32> = primes[..8].iter().map(|&p| root_bits(p, 2)).collect();
++    let mut message = data.to_vec();
++    message.push(0x80);
++    while message.len() % 64 != 56 {
++        message.push(0);
++    }
++    message.extend_from_slice(&(data.len() as u64 * 8).to_be_bytes());
++    for block in message.chunks(64) {
++        let mut w = [0u32; 64];
++        for (i, b) in block.chunks(4).enumerate() {
++            w[i] = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
++        }
++        for i in 16..64 {
++            let (a, b) = (w[i - 15], w[i - 2]);
++            let s0 = a.rotate_right(7) ^ a.rotate_right(18) ^ (a >> 3);
++            let s1 = b.rotate_right(17) ^ b.rotate_right(19) ^ (b >> 10);
++            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
++        }
++        let mut v = h.clone();
++        for i in 0..64 {
++            let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
++            let choice = (v[4] & v[5]) ^ (!v[4] & v[6]);
++            let t1 = v[7].wrapping_add(s1).wrapping_add(choice).wrapping_add(k[i]).wrapping_add(w[i]);
++            let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
++            let majority = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
++            v.rotate_right(1);
++            v[4] = v[4].wrapping_add(t1);
++            v[0] = t1.wrapping_add(s0).wrapping_add(majority);
++        }
++        for (a, b) in h.iter_mut().zip(v) {
++            *a = a.wrapping_add(b);
++        }
++    }
++    h.iter().map(|x| format!("{:08x}", x)).collect()
++}
++
++/// Something to pick up: position, type and subtype as in the snapshot
++struct MapPickup {
++    pos: vec2,
++    type_: i32,
++    subtype: i32,
++}
++
++const PICKUP_HEALTH: i32 = 0;
++const PICKUP_ARMOR: i32 = 1;
++const PICKUP_WEAPON: i32 = 2;
++const PICKUP_NINJA: i32 = 3;
++/// Ticks until something that was picked up is back
++const PICKUP_RESPAWN: i32 = 15 * TICKS_PER_SECOND;
++
++impl MapPickup {
++    fn from_tile(tile: u8, x: usize, y: usize) -> Option<MapPickup> {
++        let (type_, subtype) = match tile {
++            197 => (PICKUP_ARMOR, 0),
++            198 => (PICKUP_HEALTH, 0),
++            199 => (PICKUP_WEAPON, WEAPON_SHOTGUN),
++            200 => (PICKUP_WEAPON, WEAPON_GRENADE),
++            201 => (PICKUP_NINJA, WEAPON_NINJA),
++            202 => (PICKUP_WEAPON, WEAPON_RIFLE),
++            _ => return None,
++        };
++        let pos = vec2::new(x as f32 * 32.0 + 16.0, y as f32 * 32.0 + 16.0);
++        Some(MapPickup { pos, type_, subtype })
++    }
++}
++
++struct CollisionMap {
++    /// Whether it's the version that was played
++    exact: bool,
++    pickups: Vec<MapPickup>,
++    /// Red and blue
++    flags: [Option<vec2>; 2],
++    width: usize,
++    height: usize,
++    game: Vec<u8>,
++    front: Option<Vec<u8>>,
++    /// How the tiles of these layers are turned
++    game_flags: Vec<u8>,
++    front_flags: Vec<u8>,
++}
++
++impl CollisionMap {
++    fn try_load(maps_dir: &Path, map_name: &str, map_sha256: Option<&str>) -> Option<CollisionMap> {
++        let subdirs = [maps_dir.to_path_buf(), maps_dir.join("maps"), maps_dir.join("maps7")];
++        let mut candidates: Vec<PathBuf> = Vec::new();
++        for dir in &subdirs {
++            if let Some(sha) = map_sha256 {
++                candidates.push(dir.join(format!("{}_{}.map", map_name, sha)));
++            }
++            candidates.push(dir.join(format!("{}.map", map_name)));
++        }
++        for cand in candidates {
++            if !cand.is_file() {
++                continue;
++            }
++            let mut reader = match MapReader::open(&cand) {
++                Ok(r) => r,
++                Err(_) => continue,
++            };
++            let gl = match reader.game_layers() {
++                Ok(g) => g,
++                Err(_) => continue,
++            };
++            let w = gl.width as usize;
++            let h = gl.height as usize;
++            let game_tiles = match reader.layer_tiles(gl.game()) {
++                Ok(t) => t,
++                Err(_) => continue,
++            };
++            if game_tiles.dim() != (h, w) {
++                continue;
++            }
++            let game: Vec<u8> = game_tiles.iter().map(|t| t.index).collect();
++            let game_flags = game_tiles.iter().map(|t| t.flags).collect();
++            let front_tiles = gl.front().and_then(|fi| reader.layer_tiles(fi).ok()).filter(|t| t.dim() == (h, w));
++            let front: Option<Vec<u8>> = front_tiles.as_ref().map(|t| t.iter().map(|x| x.index).collect());
++            let front_flags = front_tiles.map_or(Vec::new(), |t| t.iter().map(|x| x.flags).collect());
++            let pickups = [Some(&game), front.as_ref()]
++                .iter()
++                .flatten()
++                .flat_map(|layer| layer.iter().enumerate())
++                .filter_map(|(i, &tile)| MapPickup::from_tile(tile, i % w, i / w))
++                .collect();
++            let mut flags = [None; 2];
++            for layer in [Some(&game), front.as_ref()].iter().flatten() {
++                for (i, &tile) in layer.iter().enumerate().filter(|(_, &t)| t == TILE_FLAG_RED || t == TILE_FLAG_BLUE) {
++                    let pos = vec2::new((i % w * 32 + 16) as f32, (i / w * 32 + 16) as f32);
++                    flags[(tile - TILE_FLAG_RED) as usize] = Some(pos);
++                }
++            }
++            let exact = map_sha256.map_or(false, |sha| {
++                std::fs::read(&cand).map_or(false, |data| sha256_hex(&data) == sha)
++            });
++            return Some(CollisionMap {
++                exact,
++                pickups,
++                flags,
++                width: w,
++                height: h,
++                game,
++                front,
++                game_flags,
++                front_flags,
++            });
++        }
++        None
++    }
++
++    /// Whether a player moving from `from` to `to` with a velocity of `vel` before that died and
++    /// respawned within the tick. The recording only shows it by the player being exactly at a spawn.
++    fn is_restart(&self, from: Pos, to: Pos, vel: vec2) -> bool {
++        if to.x < 0 || to.y < 0 || to.x % 32 != 16 || to.y % 32 != 16 {
++            return false;
++        }
++        let (tx, ty) = (to.x as usize / 32, to.y as usize / 32);
++        if tx >= self.width || ty >= self.height {
++            return false;
++        }
++        let idx = ty * self.width + tx;
++        let is_spawn = |tile: u8| (TILE_SPAWN..=TILE_SPAWN_BLUE).contains(&tile);
++        let moved = vec2::new((to.x - from.x) as f32, (to.y - from.y) as f32);
++        (is_spawn(self.game[idx]) || self.front.as_ref().map_or(false, |f| is_spawn(f[idx]))) && vec2::distance(moved, vel) > 10.0
++    }
++
++    /// Outside of the map, the tiles at its edge count, as on the server
++    fn tile_at(&self, pos: vec2) -> u8 {
++        let tile = |x: f32, size: usize| (x.round() as i32 / 32).max(0).min(size as i32 - 1) as usize;
++        let idx = tile(pos.y, self.height) * self.width + tile(pos.x, self.width);
++        let g = self.game[idx];
++        if g == TILE_SOLID || g == TILE_NOHOOK {
++            return g;
++        }
++        if let Some(ref f) = self.front {
++            let fv = f[idx];
++            if fv == TILE_SOLID || fv == TILE_NOHOOK {
++                return fv;
++            }
++        }
++        g
++    }
++
++    /// Whether a tee at this position stands on something
++    fn is_grounded(&self, pos: vec2) -> bool {
++        let r = CHARACTER_PHYS_SIZE / 2.0;
++        [-r, r].iter().any(|&dx| {
++            let tile = self.tile_at(vec2::new(pos.x + dx, pos.y + r + 5.0));
++            tile == TILE_SOLID || tile == TILE_NOHOOK
++        })
++    }
++
++    fn is_start(&self, pos: vec2) -> bool {
++        let tx = (pos.x / 32.0).floor() as isize;
++        let ty = (pos.y / 32.0).floor() as isize;
++        if tx < 0 || ty < 0 || tx >= self.width as isize || ty >= self.height as isize {
++            return false;
++        }
++        let idx = ty as usize * self.width + tx as usize;
++        self.game[idx] == TILE_START || self.front.as_ref().map_or(false, |f| f[idx] == TILE_START)
++    }
++
++    fn has_tile(&self, x: f64, y: f64, tile: u8) -> bool {
++        let tx = (x / 32.0).floor();
++        let ty = (y / 32.0).floor();
++        if tx < 0.0 || ty < 0.0 || tx >= self.width as f64 || ty >= self.height as f64 {
++            return false;
++        }
++        let idx = ty as usize * self.width + tx as usize;
++        self.game[idx] == tile || self.front.as_ref().map_or(false, |f| f[idx] == tile)
++    }
++
++    /// Fraction of the way from `p0` to `p1` at which `tile` is entered. Same
++    /// calculation as in the index, so that both show the same subtick times.
++    fn enter_fraction(&self, p0: Pos, p1: Pos, tile: u8) -> Option<f64> {
++        let (x, y) = (p0.x as f64, p0.y as f64);
++        if self.has_tile(x, y, tile) {
++            return None;
++        }
++        let (dx, dy) = (p1.x as f64 - x, p1.y as f64 - y);
++        let d = dx.hypot(dy);
++        if d <= 0.0 {
++            return None;
++        }
++        (0..d as i32 + 1)
++            .map(|i| i as f64 / d)
++            .find(|frac| self.has_tile(x + dx * frac, y + dy * frac, tile))
++    }
++
++    /// Whether the start line is entered when moving from `p0` to `p1`.
++    fn enters_start(&self, p0: vec2, p1: vec2) -> bool {
++        if self.is_start(p0) {
++            return false;
++        }
++        let steps = (vec2::distance(p0, p1).ceil() as i32).max(1);
++        (1..=steps).any(|i| self.is_start(vec2::mix(p0, p1, i as f32 / steps as f32)))
++    }
++
++    /// Where a hook hits something. Some tiles let it through walls or stop it in the air.
++    fn intersect_hook(&self, p0: vec2, p1: vec2) -> Option<(u8, vec2)> {
++        let index = |x: i32, y: i32| {
++            let (x, y) = ((x / 32).max(0) as usize, (y / 32).max(0) as usize);
++            y.min(self.height - 1) * self.width + x.min(self.width - 1)
++        };
++        let front = |i: usize| self.front.as_ref().map_or(0, |f| f[i]);
++        // Whether a tile for one direction points the same way as the hook, or against it
++        let turned = |flags: u8, back: bool| {
++            let (from, to) = if back { (p1, p0) } else { (p0, p1) };
++            match flags & (1 | 2 | 8) {
++                0 => from.y > to.y,
++                8 => from.x < to.x,
++                3 => from.y < to.y,
++                11 => from.x > to.x,
++                _ => false,
++            }
++        };
++        let (dx, dy) = (p0.x - p1.x, p0.y - p1.y);
++        let behind = if dx.abs() > dy.abs() {
++            (if dx < 0.0 { -32 } else { 32 }, 0)
++        } else {
++            (0, if dy < 0.0 { -32 } else { 32 })
++        };
++        let end = (vec2::distance(p0, p1) + 1.0) as i32;
++        for i in 0..=end {
++            let pos = vec2::mix(p0, p1, i as f32 / end as f32);
++            let (x, y) = (pos.x.round() as i32, pos.y.round() as i32);
++            let at = index(x, y);
++            let (tile, over) = (self.game[at], front(at));
++            if tile == TILE_SOLID || tile == TILE_NOHOOK {
++                let next = index(x + behind.0, y + behind.1);
++                let through = over == TILE_THROUGH_ALL
++                    || over == TILE_THROUGH_CUT
++                    || (over == TILE_THROUGH_DIR && turned(self.front_flags[at], false))
++                    || self.game[next] == TILE_THROUGH
++                    || front(next) == TILE_THROUGH;
++                if !through {
++                    return Some((tile, pos));
++                }
++            } else if tile == TILE_THROUGH_ALL
++                || over == TILE_THROUGH_ALL
++                || (tile == TILE_THROUGH_DIR && turned(self.game_flags[at], true))
++                || (over == TILE_THROUGH_DIR && turned(self.front_flags[at], true))
++            {
++                return Some((TILE_NOHOOK, pos));
++            }
++        }
++        None
++    }
++
++    fn intersect_line(&self, p0: vec2, p1: vec2) -> Option<(u8, vec2, vec2)> {
++        let dist = vec2::distance(p0, p1);
++        let steps = (dist + 1.0) as i32;
++        let mut last = p0;
++        for i in 0..=steps {
++            let frac = i as f32 / steps as f32;
++            let pos = vec2::mix(p0, p1, frac);
++            let t = self.tile_at(pos);
++            if t == TILE_SOLID || t == TILE_NOHOOK {
++                return Some((t, pos, last));
++            }
++            last = pos;
++        }
++        None
++    }
++}
++
+ struct Info {
+     name: ArrayVec<[u8; 4 * 4 - 1]>,
+     clan: ArrayVec<[u8; 3 * 4 - 1]>,
+@@ -46,13 +544,38 @@ struct Info {
+     color_feet: i32,
+ }
+ 
++impl Default for Info {
++    fn default() -> Info {
++        Info {
++            name: ArrayVec::new(),
++            clan: ArrayVec::new(),
++            country: -1,
++            skin: b"default".iter().cloned().collect(),
++            use_custom_color: false,
++            color_body: 0,
++            color_feet: 0,
++        }
++    }
++}
++
++fn copy_trunc<const N: usize>(src: &[u8]) -> ArrayVec<[u8; N]>
++where
++    [u8; N]: arrayvec::Array<Item = u8>,
++{
++    let mut av = ArrayVec::new();
++    for &b in src.iter().take(N) {
++        av.push(b);
++    }
++    av
++}
++
+ impl<'a> From<game_ddnet::ClChangeInfo<'a>> for Info {
+     fn from(m: game_ddnet::ClChangeInfo) -> Info {
+         Info {
+-            name: m.name.iter().cloned().collect(),
+-            clan: m.clan.iter().cloned().collect(),
++            name: copy_trunc(m.name),
++            clan: copy_trunc(m.clan),
+             country: m.country,
+-            skin: m.skin.iter().cloned().collect(),
++            skin: copy_trunc(m.skin),
+             use_custom_color: m.use_custom_color,
+             color_body: m.color_body,
+             color_feet: m.color_feet,
+@@ -63,10 +586,10 @@ impl<'a> From<game_ddnet::ClChangeInfo<'a>> for Info {
+ impl<'a> From<game_ddnet::ClStartInfo<'a>> for Info {
+     fn from(m: game_ddnet::ClStartInfo) -> Info {
+         Info {
+-            name: m.name.iter().cloned().collect(),
+-            clan: m.clan.iter().cloned().collect(),
++            name: copy_trunc(m.name),
++            clan: copy_trunc(m.clan),
+             country: m.country,
+-            skin: m.skin.iter().cloned().collect(),
++            skin: copy_trunc(m.skin),
+             use_custom_color: m.use_custom_color,
+             color_body: m.color_body,
+             color_feet: m.color_feet,
+@@ -74,21 +597,696 @@ impl<'a> From<game_ddnet::ClStartInfo<'a>> for Info {
+     }
+ }
+ 
++type StandardSkin7 = (&'static [u8], [&'static [u8]; 6], [bool; 6], [i32; 6]);
++
++/// 0.7 skin parts of the 0.6 standard skins, from DDNet's `teeinfo.cpp`.
++#[rustfmt::skip]
++const STANDARD_SKINS_7: &[StandardSkin7] = &[
++    (b"default", [b"standard", b"", b"", b"standard", b"standard", b"standard"], [true, false, false, true, true, false], [1798004, 0, 0, 1799582, 1869630, 0]),
++    (b"bluekitty", [b"kitty", b"whisker", b"", b"standard", b"standard", b"negative"], [true, true, false, true, true, true], [8681144, -8229413, 0, 7885547, 8868585, 9043712]),
++    (b"bluestripe", [b"standard", b"stripes", b"", b"standard", b"standard", b"standard"], [true, false, false, true, true, false], [10187898, 0, 0, 750848, 1944919, 0]),
++    (b"brownbear", [b"bear", b"bear", b"hair", b"standard", b"standard", b"standard"], [true, true, false, true, true, false], [1082745, -15634776, 0, 1082745, 1147174, 0]),
++    (b"cammo", [b"standard", b"cammo2", b"", b"standard", b"standard", b"standard"], [true, true, false, true, true, false], [5334342, -11771603, 0, 750848, 1944919, 0]),
++    (b"cammostripes", [b"standard", b"cammostripes", b"", b"standard", b"standard", b"standard"], [true, true, false, true, true, false], [5334342, -14840320, 0, 750848, 1944919, 0]),
++    (b"coala", [b"koala", b"twinbelly", b"", b"standard", b"standard", b"standard"], [true, true, false, true, true, false], [184, -15397662, 0, 184, 9765959, 0]),
++    (b"limekitty", [b"kitty", b"whisker", b"", b"standard", b"standard", b"negative"], [true, true, false, true, true, true], [4612803, -12229920, 0, 3827951, 3827951, 8256000]),
++    (b"pinky", [b"standard", b"whisker", b"", b"standard", b"standard", b"standard"], [true, true, false, true, true, false], [15911355, -801066, 0, 15043034, 15043034, 0]),
++    (b"redbopp", [b"standard", b"donny", b"unibop", b"standard", b"standard", b"standard"], [true, true, true, true, true, false], [16177260, -16590390, 16177260, 16177260, 7624169, 0]),
++    (b"redstripe", [b"standard", b"stripe", b"", b"standard", b"standard", b"standard"], [true, false, false, true, true, false], [16307835, 0, 0, 184, 9765959, 0]),
++    (b"saddo", [b"standard", b"saddo", b"", b"standard", b"standard", b"standard"], [true, true, false, true, true, false], [7171455, -9685436, 0, 3640746, 5792119, 0]),
++    (b"toptri", [b"standard", b"toptri", b"", b"standard", b"standard", b"standard"], [true, false, false, true, true, false], [6119331, 0, 0, 3640746, 5792119, 0]),
++    (b"twinbop", [b"standard", b"duodonny", b"twinbopp", b"standard", b"standard", b"standard"], [true, true, true, true, true, false], [15310519, -1600806, 15310519, 15310519, 37600, 0]),
++    (b"twintri", [b"standard", b"twintri", b"", b"standard", b"standard", b"standard"], [true, true, false, true, true, false], [3447932, -14098717, 0, 185, 9634888, 0]),
++    (b"warpaint", [b"standard", b"warpaint", b"", b"standard", b"standard", b"standard"], [true, false, false, true, true, false], [1944919, 0, 0, 750337, 1944919, 0]),
++    (b"greensward", [b"greensward", b"duodonny", b"", b"standard", b"standard", b"standard"], [true, true, false, false, false, false], [5635840, -11141356, 65408, 65408, 65408, 65408]),
++];
++
++/// Converts a packed 0.7 color to 0.6, which has a brighter darkest color.
++fn color_from_7(color: i32) -> i32 {
++    const DARKEST_6: f32 = 0.5;
++    const DARKEST_7: f32 = 61.0 / 255.0;
++    let light = (color & 0xff) as f32 / 255.0;
++    let light = DARKEST_7 + light * (1.0 - DARKEST_7);
++    let light = ((light - DARKEST_6) / (1.0 - DARKEST_6)).max(0.0).min(1.0);
++    (color & 0xffff00) | (light * 255.0).round() as i32
++}
++
++/// Picks the closest 0.6 skin for 0.7 skin parts, like the DDNet server does.
++/// Returns skin name, whether custom colors are used, body and feet color.
++fn skin_from_7(names: &[&[u8]; 6], custom: &[bool; 6], colors: &[i32; 6]) -> (&'static [u8], bool, i32, i32) {
++    for (name, parts, use_colors, part_colors) in STANDARD_SKINS_7 {
++        if (0..6).all(|i| {
++            names[i] == parts[i] && custom[i] == use_colors[i] && (!custom[i] || colors[i] == part_colors[i])
++        }) {
++            return (*name, false, 0, 0);
++        }
++    }
++    let mut best = (STANDARD_SKINS_7[0].0, 0);
++    for (name, parts, _, _) in STANDARD_SKINS_7 {
++        // Only body, marking and decoration are compared.
++        let matches = (0..3).filter(|&i| names[i] == parts[i]).count();
++        if matches > best.1 {
++            best = (*name, matches);
++        }
++    }
++    let color = |part: usize| color_from_7(if custom[part] { colors[part] } else { 255 });
++    (best.0, true, color(0), color(4))
++}
++
+ impl<'a> From<game7::ClStartInfo<'a>> for Info {
+     fn from(m: game7::ClStartInfo) -> Info {
++        let skin = skin_from_7(&m.skin_part_names, &m.use_custom_colors, &m.skin_part_colors);
+         Info {
+-            name: m.name.iter().cloned().collect(),
+-            clan: m.clan.iter().cloned().collect(),
++            name: copy_trunc(m.name),
++            clan: copy_trunc(m.clan),
+             country: m.country,
+-            skin: b"default".iter().cloned().collect(),
+-            use_custom_color: false,
+-            color_body: 0,
+-            color_feet: 0,
++            skin: copy_trunc(skin.0),
++            use_custom_color: skin.1,
++            color_body: skin.2,
++            color_feet: skin.3,
++        }
++    }
++}
++
++#[derive(Clone, Copy)]
++struct PlayerState {
++    weapon: i32,
++    attack_tick: i32,
++    reload_timer: i32,
++    last_fire: i32,
++    last_next_weapon: i32,
++    last_prev_weapon: i32,
++    hook_state: i32,
++    hook_tick: i32,
++    hook_pos: vec2,
++    hook_dir: vec2,
++    hooked_player: i32,
++    prev_vel: vec2,
++    jumped_total: i32,
++    /// 1: jumped while the key is held, 2: the air jump is used up
++    jumped: i32,
++    /// Weapons that the player has
++    got: [bool; 6],
++    queued_weapon: Option<i32>,
++    /// Flags that the player has touched, red and blue
++    got_flags: [bool; 2],
++    health: i32,
++    armor: i32,
++    /// Eyes for a short time, after pain or an emoticon, and their last tick
++    eyes: Option<(Emote, i32)>,
++    /// Last tick with a changed input
++    last_action: i32,
++    /// Grenades left
++    ammo: i32,
++}
++
++impl PlayerState {
++    /// Damage first goes to the shields, except for one point. Returns what they didn't take.
++    fn hurt(&mut self, mut damage: i32) -> i32 {
++        if self.armor > 0 {
++            if damage > 1 {
++                self.health -= 1;
++                damage -= 1;
++            }
++            let shielded = damage.min(self.armor);
++            self.armor -= shielded;
++            damage -= shielded;
++        }
++        // The recording says when a player dies
++        self.health = (self.health - damage).max(1);
++        damage
++    }
++}
++
++impl Default for PlayerState {
++    fn default() -> PlayerState {
++        PlayerState {
++            weapon: WEAPON_GUN_FALLBACK,
++            attack_tick: 0,
++            reload_timer: 0,
++            last_fire: 0,
++            last_next_weapon: 0,
++            last_prev_weapon: 0,
++            hook_state: HOOK_IDLE,
++            hook_tick: 0,
++            hook_pos: vec2::new(0.0, 0.0),
++            hook_dir: vec2::new(1.0, 0.0),
++            hooked_player: -1,
++            prev_vel: vec2::new(0.0, 0.0),
++            jumped_total: 0,
++            jumped: 0,
++            got: SPAWN_WEAPONS,
++            queued_weapon: None,
++            got_flags: [false; 2],
++            health: 10,
++            armor: 10,
++            eyes: None,
++            last_action: -1,
++            ammo: 10,
+         }
+     }
+ }
+ 
+-fn process(in_: &Path, out: &Path) -> Result<(), String> {
++const SPAWN_WEAPONS: [bool; 6] = [true, true, false, false, false, false];
++
++/// How often a key was pressed between two states of its counter, which goes up when it's
++/// pressed and again when it's released
++fn count_presses(from: i32, to: i32) -> i32 {
++    let (mut i, to) = (from & 63, to & 63);
++    let mut presses = 0;
++    while i != to {
++        i = (i + 1) & 63;
++        presses += i & 1;
++    }
++    presses
++}
++
++// DDNet Race spawns players with Hammer/Gun; WEAPON_PISTOL = 1
++const WEAPON_GUN_FALLBACK: i32 = WEAPON_PISTOL;
++
++#[derive(Clone, Copy)]
++struct ActiveProjectile {
++    id: u16,
++    owner: i32,
++    weapon: i32,
++    start_pos: vec2,
++    dir: vec2,
++    start_tick: i32,
++    life_ticks: i32,
++    curvature: f32,
++    speed: f32,
++}
++
++#[derive(Clone, Copy)]
++struct ActiveLaser {
++    id: u16,
++    from: vec2,
++    to: vec2,
++    start_tick: i32,
++    end_tick: i32,
++}
++
++#[derive(Clone, Copy)]
++struct ActiveExplosion {
++    id: u16,
++    owner: i32,
++    pos: vec2,
++    tick: i32,
++}
++
++/// The stars of a hit, spread like the server does it
++fn damage_stars(pos: vec2, angle: f32, amount: i32) -> impl Iterator<Item = snap_obj::DamageInd> {
++    use std::f32::consts::PI;
++    let start = 1.5 * PI + angle - PI / 3.0;
++    (1..=amount).map(move |i| snap_obj::DamageInd {
++        common: snap_obj::Common { x: pos.x as i32, y: pos.y as i32 },
++        angle: ((start + 2.0 / 3.0 * PI * i as f32 / (amount + 1) as f32) * 256.0) as i32,
++    })
++}
++
++fn weapon_from_id(id: i32) -> Weapon {
++    match id {
++        WEAPON_HAMMER => Weapon::Hammer,
++        WEAPON_PISTOL => Weapon::Pistol,
++        WEAPON_SHOTGUN => Weapon::Shotgun,
++        WEAPON_GRENADE => Weapon::Grenade,
++        WEAPON_RIFLE => Weapon::Rifle,
++        WEAPON_NINJA => Weapon::Ninja,
++        _ => Weapon::Pistol,
++    }
++}
++
++fn calc_proj_pos(start: vec2, dir: vec2, curvature: f32, speed: f32, time_sec: f32) -> vec2 {
++    let x = start.x + dir.x * speed * time_sec;
++    let y = start.y + dir.y * speed * time_sec + curvature / 10000.0 * (time_sec * time_sec) * (speed * speed);
++    vec2::new(x, y)
++}
++
++fn norm_aim(tx: i32, ty: i32) -> vec2 {
++    let v = vec2::new(tx as f32, ty as f32);
++    let len = v.length();
++    if len < 0.001 {
++        vec2::new(1.0, 0.0)
++    } else {
++        v * (1.0 / len)
++    }
++}
++
++fn fire_delay_ticks(weapon: i32) -> i32 {
++    match weapon {
++        WEAPON_HAMMER => 6,
++        WEAPON_PISTOL => 6,
++        WEAPON_SHOTGUN => 25,
++        WEAPON_GRENADE => 25,
++        WEAPON_RIFLE => 40,
++        _ => 10,
++    }
++}
++
++// Network message IDs (DDNet / 0.6 protocol) used for demo messages
++const MSG_SV_BROADCAST: i32 = 2;
++const MSG_SV_CHAT: i32 = 3;
++const MSG_SV_TUNE_PARAMS: i32 = 6;
++const MSG_SV_EMOTICON: i32 = 10;
++
++/// The game's settings with their usual values, in hundredths
++const TUNE_PARAMS: [(&str, i32); 47] = [
++    ("ground_control_speed", 1000),
++    ("ground_control_accel", 200),
++    ("ground_friction", 50),
++    ("ground_jump_impulse", 1320),
++    ("air_jump_impulse", 1200),
++    ("air_control_speed", 500),
++    ("air_control_accel", 150),
++    ("air_friction", 95),
++    ("hook_length", 38000),
++    ("hook_fire_speed", 8000),
++    ("hook_drag_accel", 300),
++    ("hook_drag_speed", 1500),
++    ("gravity", 50),
++    ("velramp_start", 55000),
++    ("velramp_range", 200000),
++    ("velramp_curvature", 140),
++    ("gun_curvature", 125),
++    ("gun_speed", 220000),
++    ("gun_lifetime", 200),
++    ("shotgun_curvature", 125),
++    ("shotgun_speed", 275000),
++    ("shotgun_speeddiff", 80),
++    ("shotgun_lifetime", 20),
++    ("grenade_curvature", 700),
++    ("grenade_speed", 100000),
++    ("grenade_lifetime", 200),
++    ("laser_reach", 80000),
++    ("laser_bounce_delay", 15000),
++    ("laser_bounce_num", 100000),
++    ("laser_bounce_cost", 0),
++    ("laser_damage", 500),
++    ("player_collision", 100),
++    ("player_hooking", 100),
++    ("jetpack_strength", 40000),
++    ("shotgun_strength", 1000),
++    ("explosion_strength", 600),
++    ("hammer_strength", 100),
++    ("hook_duration", 125),
++    ("hammer_fire_delay", 12500),
++    ("gun_fire_delay", 12500),
++    ("shotgun_fire_delay", 50000),
++    ("grenade_fire_delay", 50000),
++    ("laser_fire_delay", 80000),
++    ("ninja_fire_delay", 80000),
++    ("hammer_hit_fire_delay", 32000),
++    ("ground_elasticity_x", 0),
++    ("ground_elasticity_y", 0),
++];
++
++// Teeworlds variable-length integer
++fn push_int(out: &mut Vec<u8>, value: i32) {
++    let sign: u8 = if value < 0 { 0x40 } else { 0 };
++    let mut v = if value < 0 { !value } else { value } as u32;
++    let mut byte = sign | (v & 0x3f) as u8;
++    v >>= 6;
++    while v != 0 {
++        out.push(byte | 0x80);
++        byte = (v & 0x7f) as u8;
++        v >>= 7;
++    }
++    out.push(byte);
++}
++
++fn chat_msg(team: i32, cid: i32, text: &str) -> Vec<u8> {
++    let mut out = Vec::new();
++    push_int(&mut out, MSG_SV_CHAT << 1);
++    push_int(&mut out, team);
++    push_int(&mut out, cid);
++    out.extend(text.bytes().filter(|&b| b != 0));
++    out.push(0);
++    out
++}
++
++// Without it, the client draws bullets with the usual speed
++fn tune_params_msg(values: &[i32]) -> Vec<u8> {
++    let mut out = Vec::new();
++    push_int(&mut out, MSG_SV_TUNE_PARAMS << 1);
++    for &v in values {
++        push_int(&mut out, v);
++    }
++    out
++}
++
++fn emoticon_msg(cid: i32, emoticon: i32) -> Vec<u8> {
++    let mut out = Vec::new();
++    push_int(&mut out, MSG_SV_EMOTICON << 1);
++    push_int(&mut out, cid);
++    push_int(&mut out, emoticon);
++    out
++}
++
++fn game_msg(msg: GameDdnet) -> Vec<u8> {
++    let mut out = Vec::with_capacity(1024);
++    with_packer(&mut out, |p| msg.encode(p).map(|_| ())).expect("message fits into buffer");
++    out
++}
++
++// Killfeed entry for a finish, as sent by current DDNet servers
++fn race_finish_msg(cid: i32, time_ms: i32) -> Vec<u8> {
++    game_msg(GameDdnet::SvRaceFinish(game_ddnet::SvRaceFinish {
++        client_id: cid,
++        time: time_ms,
++        diff: 0,
++        // The recording doesn't say whether this was a record
++        record_personal: false,
++        record_server: false,
++    }))
++}
++
++// The recording doesn't contain the cause of death, use the generic one
++fn kill_msg(cid: i32) -> Vec<u8> {
++    game_msg(GameDdnet::SvKillMsg(game_ddnet::SvKillMsg {
++        killer: cid,
++        victim: cid,
++        weapon: -1,
++        mode_special: 0,
++    }))
++}
++
++fn broadcast_msg(text: &[u8]) -> Vec<u8> {
++    let mut out = Vec::new();
++    push_int(&mut out, MSG_SV_BROADCAST << 1);
++    out.extend(text.iter().cloned().filter(|&b| b != 0));
++    out.push(0);
++    out
++}
++
++fn name_of(infos: &VecMap<Info>, cid: i32) -> String {
++    match infos.get(cid.assert_usize()) {
++        Some(i) if !i.name.is_empty() => String::from_utf8_lossy(&i.name).into_owned(),
++        _ => format!("CID {}", cid),
++    }
++}
++
++fn race_time(ms: i32) -> String {
++    format!("{} minute(s) {}.{:03} second(s)", ms / 60_000, ms / 1000 % 60, ms % 1000)
++}
++
++/// Rounds like the index does.
++fn round_half_even(x: f64) -> i32 {
++    let floor = x.floor();
++    let up = x - floor > 0.5 || (x - floor == 0.5 && floor % 2.0 != 0.0);
++    floor as i32 + up as i32
++}
++
++fn ticks_to_ms(ticks: i32) -> i32 {
++    ticks.saturating_mul(1000 / TICKS_PER_SECOND)
++}
++
++struct Run {
++    cid: i32,
++    start: i32,
++    finish: i32,
++    /// Subtick time if the map is available, else the time in whole ticks.
++    time_ms: i32,
++}
++
++/// Distance in one tick above which a player was moved instead of moving.
++const JUMP_DISTANCE: f64 = 200.0;
++
++/// Data that has to be known before the demo can be written.
++struct Prescan {
++    /// Last tick before the follow tick in which the followed client ID left
++    /// the server, i.e. after which it belongs to the followed player.
++    last_drop: Option<i32>,
++    runs: Vec<Run>,
++    /// Last respawn or teleport of the followed player before the run that
++    /// they finish in the follow tick, i.e. where that attempt begins.
++    last_respawn: Option<i32>,
++}
++
++/// Recordings of a server that was stopped can end in the middle of an item. Everything before it is fine.
++fn until_cut(item: Result<Option<Item>, ReadError>) -> Result<Option<Item>, String> {
++    match item {
++        Err(ReadError::Teehistorian(FormatError::UnexpectedEnd)) => Ok(None),
++        item => item.map_err(|err| format!("{:?}", err)),
++    }
++}
++
++fn prescan(
++    in_: &Path,
++    map: Option<&CollisionMap>,
++    end_tick: Option<i32>,
++    follow: Option<(i32, i32)>,
++) -> Result<Prescan, String> {
++    let mut buffer = Buffer::new();
++    let (_, mut th) = Reader::open(in_, &mut buffer).map_err(|err| format!("{:?}", err))?;
++    let mut tick = 0;
++    let mut result = Prescan {
++        last_drop: None,
++        runs: Vec::new(),
++        last_respawn: None,
++    };
++    let mut prev_pos: VecMap<Pos> = VecMap::new();
++    let mut velocities: VecMap<vec2> = VecMap::new();
++    let mut start_fractions: VecMap<f64> = VecMap::new();
++    let mut finish_fractions: VecMap<(i32, f64)> = VecMap::new();
++    let mut respawns = Vec::new();
++    while let Some(item) = until_cut(th.read(&mut buffer))? {
++        match item {
++            Item::TickStart(t) => {
++                if end_tick.map_or(false, |et| t > et) {
++                    break;
++                }
++                tick = t;
++            }
++            Item::Drop(d) if follow.map_or(false, |(cid, before)| d.cid == cid && tick < before) => {
++                result.last_drop = Some(tick);
++            }
++            Item::PlayerNew(p) => {
++                prev_pos.insert(p.cid.assert_usize(), p.pos);
++                if follow.map_or(false, |(cid, _)| p.cid == cid) {
++                    respawns.push(tick);
++                }
++            }
++            Item::PlayerOld(p) => {
++                prev_pos.remove(p.cid.assert_usize());
++            }
++            Item::TickEnd(_) => {
++                for cid in th.cids() {
++                    let idx = cid.assert_usize();
++                    let pos = match th.player_pos(cid) {
++                        Some(pos) => pos,
++                        None => continue,
++                    };
++                    let prev = match prev_pos.insert(idx, pos) {
++                        Some(prev) if prev.x != pos.x || prev.y != pos.y => prev,
++                        _ => {
++                            velocities.remove(idx);
++                            continue;
++                        }
++                    };
++                    if let Some(map) = map {
++                        if let Some(frac) = map.enter_fraction(prev, pos, TILE_START) {
++                            start_fractions.insert(idx, frac);
++                        }
++                        if let Some(frac) = map.enter_fraction(prev, pos, TILE_FINISH) {
++                            finish_fractions.insert(idx, (tick, frac));
++                        }
++                    }
++                    let jump = (pos.x as f64 - prev.x as f64).hypot(pos.y as f64 - prev.y as f64);
++                    let moved = vec2::new((pos.x - prev.x) as f32, (pos.y - prev.y) as f32);
++                    let vel = velocities.insert(idx, moved).unwrap_or(vec2::new(0.0, 0.0));
++                    let restart = map.map_or(false, |m| m.is_restart(prev, pos, vel));
++                    if restart {
++                        velocities.remove(idx);
++                    }
++                    if follow.map_or(false, |(f, _)| f == cid) && (jump > JUMP_DISTANCE || restart) {
++                        // The jump itself shouldn't be in the demo
++                        respawns.push(tick + 1);
++                    }
++                }
++            }
++            Item::PlayerFinish(f) => {
++                let idx = f.cid.assert_usize();
++                let subticks = match finish_fractions.get(idx) {
++                    Some(&(t, frac)) if tick - t <= 2 => frac - start_fractions.get(idx).cloned().unwrap_or(0.0),
++                    _ => 0.0,
++                };
++                let ms = (subticks + f.time_ticks as f64) / TICKS_PER_SECOND as f64 * 1000.0;
++                result.runs.push(Run {
++                    cid: f.cid,
++                    start: tick.saturating_sub(f.time_ticks),
++                    finish: tick,
++                    time_ms: round_half_even(ms.max(0.0)),
++                });
++            }
++            _ => {}
++        }
++    }
++    if let Some((cid, finish)) = follow {
++        if let Some(run) = result.runs.iter().find(|r| r.cid == cid && r.finish == finish) {
++            result.last_respawn = respawns.into_iter().filter(|&t| t <= run.start).last();
++        }
++    }
++    Ok(result)
++}
++
++/// Eye emote that the server shows for an emoticon.
++fn emote_for_emoticon(emoticon: i32) -> Emote {
++    match emoticon {
++        1 | 7 | 13 | 15 => Emote::Surprise, // exclamation, ghost, wtf, question
++        3 | 4 | 12 => Emote::Blink,         // drop, dotdot, zzz
++        2 | 5 | 14 => Emote::Happy,         // hearts, music, eyes
++        0 | 6 | 8 => Emote::Pain,           // oop, sorry, sushi
++        9 | 10 | 11 => Emote::Angry,        // splattee, deviltee, zomg
++        _ => Emote::Normal,
++    }
++}
++
++/// Eyes that everyone has on some days, in the time zone of the server.
++fn eyes_for_season(start_time: Option<&str>, tick: i32) -> Emote {
++    use chrono::Datelike;
++    let start = start_time.and_then(|s| chrono::DateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%z").ok());
++    let date = start.map(|s| (s + chrono::Duration::seconds((tick / TICKS_PER_SECOND) as i64)).with_timezone(&chrono::Local));
++    match date.map(|d| (d.month(), d.day())) {
++        Some((12, 31)) | Some((1, 1)) => Emote::Happy,
++        Some((10, 31)) | Some((11, 1)) => Emote::Angry,
++        _ => Emote::Normal,
++    }
++}
++
++fn same_input(a: &PlayerInput, b: &PlayerInput) -> bool {
++    let values = |i: &PlayerInput| {
++        [
++            i.direction, i.target_x, i.target_y, i.jump, i.fire, i.hook, i.player_flags, i.wanted_weapon,
++            i.next_weapon, i.prev_weapon,
++        ]
++    };
++    values(a) == values(b)
++}
++
++fn emote_from_name(name: &[u8]) -> Option<Emote> {
++    Some(match &name.to_ascii_lowercase()[..] {
++        b"angry" => Emote::Angry,
++        b"blink" | b"close" => Emote::Blink,
++        b"happy" => Emote::Happy,
++        b"pain" => Emote::Pain,
++        b"surprise" => Emote::Surprise,
++        b"normal" => Emote::Normal,
++        _ => return None,
++    })
++}
++
++fn teams_state_msg(teams: &VecMap<i32>) -> Vec<u8> {
++    let mut state = [0; 128];
++    for (cid, &team) in teams {
++        if cid < state.len() {
++            state[cid] = team.max(0).min(127);
++        }
++    }
++    game_msg(GameDdnet::SvTeamsState(game_ddnet::SvTeamsState { teams: state }))
++}
++
++/// Fills in the length and date in the header of a finished demo, they're only
++/// known after it has been written.
++fn write_length_and_date(demo: &Path, first_tick: i32, last_tick: i32, start_time: Option<&str>) -> Result<(), String> {
++    // magic and version, net version, map name, map size, map crc, type
++    const LENGTH_OFFSET: u64 = 8 + 64 + 64 + 4 + 4 + 8;
++    let mut data = [0; 4 + 20];
++    data[..4].copy_from_slice(&((last_tick - first_tick) / TICKS_PER_SECOND).to_be_bytes());
++    let start = start_time.and_then(|s| chrono::DateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%z").ok());
++    if let Some(start) = start {
++        let date = start + chrono::Duration::seconds((first_tick / TICKS_PER_SECOND) as i64);
++        let date = date.with_timezone(&chrono::Local).format("%Y-%m-%d_%H-%M-%S").to_string();
++        let len = date.len().min(19);
++        data[4..4 + len].copy_from_slice(&date.as_bytes()[..len]);
++    }
++    let mut file = OpenOptions::new().write(true).open(demo).map_err(|err| err.to_string())?;
++    file.seek(SeekFrom::Start(LENGTH_OFFSET)).map_err(|err| err.to_string())?;
++    file.write_all(&data).map_err(|err| err.to_string())
++}
++
++/// The player that an item is about. Commands of the server have a negative one.
++fn cid_of(item: &Item) -> Option<i32> {
++    match item {
++        Item::Input(i) => Some(i.cid),
++        Item::Joinver6(i) => Some(i.cid),
++        Item::Joinver7(i) => Some(i.cid),
++        Item::PlayerTeam(i) => Some(i.cid),
++        Item::PlayerFinish(i) => Some(i.cid),
++        Item::PlayerName(i) => Some(i.cid),
++        Item::ConsoleCommand(i) => Some(i.cid),
++        Item::Message(i) => Some(i.cid),
++        Item::Drop(i) => Some(i.cid),
++        _ => None,
++    }
++}
++
++/// Whether a message is chat or a broadcast
++fn is_text(msg: &[u8]) -> bool {
++    [MSG_SV_CHAT, MSG_SV_BROADCAST].iter().any(|&id| msg.first() == Some(&((id << 1) as u8)))
++}
++
++/// Collects the items of a snapshot, or drops them where the demo hasn't started yet.
++struct SnapItems {
++    builder: snap::Builder,
++    wanted: bool,
++}
++
++impl SnapItems {
++    fn add_item(&mut self, type_id: snap_obj::TypeId, id: u16, data: &[i32]) -> Result<(), snap::BuilderError> {
++        if !self.wanted {
++            return Ok(());
++        }
++        self.builder.add_item(type_id, id, data)
++    }
++}
++
++fn process(
++    in_: &Path,
++    out: &Path,
++    maps_dir: Option<&Path>,
++    mut start_tick: Option<i32>,
++    end_tick: Option<i32>,
++    mut follow: Option<i32>,
++    follow_tick: Option<i32>,
++    from_respawn: bool,
++    alone: bool,
++    times: &HashMap<(i32, i32), i32>,
++) -> Result<(), String> {
++    let (tuning, header_sha, header_start_time) = read_header_info(in_);
++    let mut map_collision = {
++        let mut buffer = Buffer::new();
++        let (header, _) = Reader::open(in_, &mut buffer).map_err(|err| format!("{:?}", err))?;
++        maps_dir.and_then(|dir| CollisionMap::try_load(dir, &header.map_name, header_sha.as_deref()))
++    };
++    if let Some(map) = map_collision.as_mut().filter(|_| tuning.unique) {
++        map.pickups.retain(|p| match p.type_ {
++            PICKUP_WEAPON => p.subtype == WEAPON_GRENADE && tuning.pickups,
++            PICKUP_NINJA => false,
++            _ => true,
++        });
++    }
++    let mut scan = prescan(
++        in_,
++        map_collision.as_ref(),
++        end_tick,
++        follow.and_then(|cid| follow_tick.map(|t| (cid, t))),
++    )?;
++    for run in &mut scan.runs {
++        if let Some(&time_ms) = times.get(&(run.finish, run.cid)) {
++            run.time_ms = time_ms;
++        }
++    }
++    if let Some(t) = scan.last_drop {
++        start_tick = Some(start_tick.unwrap_or(0).max(t + 1));
++    }
++    if let Some(t) = scan.last_respawn.filter(|_| from_respawn) {
++        start_tick = Some(start_tick.unwrap_or(0).max(t));
++    }
++    // With a followed player, the demo starts once that player is on the server.
++    let mut waiting_for = follow;
++    // The only player in the demo, if the others should be left out
++    let alone = follow.filter(|_| alone);
++    let wanted = |cid: i32| alone.map_or(true, |a| a == cid);
+     let mut buffer = Buffer::new();
+     let mut snap_buffer = Vec::new();
+     let mut th;
+@@ -111,20 +1309,67 @@ fn process(in_: &Path, out: &Path) -> Result<(), String> {
+         )
+         .map_err(|err| err.to_string())?;
+     }
++
++    let default_info = Info::default();
+     let mut delta = snap::Delta::new();
+     let mut last_full_snap_tick = None;
+     let mut last_snap = None;
+-    let mut builder = snap::Builder::new();
++    let mut builder = SnapItems { builder: snap::Builder::new(), wanted: true };
+     let mut last_tick = 0;
+     let mut ver7: VecMap<bool> = VecMap::new();
+     let mut supplied_infos: VecMap<Info> = VecMap::new();
+     let mut inputs: VecMap<PlayerInput> = VecMap::new();
+     let mut prev_pos: VecMap<Pos> = VecMap::new();
++    let mut pstates: VecMap<PlayerState> = VecMap::new();
++    // What each player has picked up in this life, and the tick when it's back. Everyone has
++    // their own on a solo server.
++    let mut taken: HashMap<(i32, usize), i32> = HashMap::new();
++    let mut projectiles: Vec<ActiveProjectile> = Vec::new();
++    let mut lasers: Vec<ActiveLaser> = Vec::new();
++    let mut explosions: Vec<ActiveExplosion> = Vec::new();
++    let mut finished: Vec<i32> = Vec::new();
++    // Tick and number of the last hit of each player, which turns the stars
++    let mut hits: VecMap<(i32, i32)> = VecMap::new();
++    let mut next_proj_id: u16 = 0;
++    let mut next_laser_id: u16 = 0;
++    let mut next_expl_id: u16 = 0;
++    let mut stat_grenades: u64 = 0;
++    let mut stat_guns: u64 = 0;
++    let mut stat_shotguns: u64 = 0;
++    let mut stat_lasers: u64 = 0;
++    let mut stat_explosions: u64 = 0;
++    let mut stat_hook_ticks: u64 = 0;
++    let mut stat_player_hooks: u64 = 0;
++    let mut stat_ticks: u64 = 0;
+     let mut encoded: Vec<u8> = Vec::with_capacity(MAX_SNAPSHOT_SIZE);
+-    while let Some(item) = th.read(&mut buffer).map_err(|err| format!("{:?}", err))? {
++    let mut pending: Vec<Vec<u8>> = Vec::new();
++    let mut joined: VecMap<bool> = VecMap::new();
++    let mut teams: VecMap<i32> = VecMap::new();
++    let mut spectators: VecMap<bool> = VecMap::new();
++    let mut teams_changed = false;
++    // Set with /emote, last tick with them and when they were set. Also stay after a respawn.
++    let mut emotes: VecMap<(Emote, i32, i32)> = VecMap::new();
++    // What everybody looks like without that, by the season when they joined
++    let mut season_eyes: VecMap<Emote> = VecMap::new();
++    // The movement in a tick follows from the inputs of the tick before
++    let mut used_inputs: VecMap<PlayerInput> = VecMap::new();
++    let mut eye_emotes_off: VecMap<bool> = VecMap::new();
++    // Start ticks of runs, estimated from crossing the start line. Only used
++    // for unfinished runs, the finish tells the exact start.
++    let mut race_starts: VecMap<i32> = VecMap::new();
++    let mut stat_starts_exact: u64 = 0;
++    let mut first_written: Option<i32> = None;
++    let mut last_written = 0;
++    let mut current_tick = 0;
++
++    while let Some(item) = until_cut(th.read(&mut buffer))? {
+         let mut do_ticks = 0..0;
++        if cid_of(&item).map_or(false, |cid| !wanted(cid)) {
++            continue;
++        }
+         match item {
+             Item::TickStart(tick) => {
++                current_tick = tick;
+                 do_ticks = last_tick + 1..tick;
+             }
+             Item::TickEnd(tick) => {
+@@ -144,7 +1389,194 @@ fn process(in_: &Path, out: &Path) -> Result<(), String> {
+             Item::Joinver7(jv) => {
+                 ver7.insert(jv.cid.assert_usize(), true);
+             }
++            Item::PlayerTeam(t) => {
++                let idx = t.cid.assert_usize();
++                let old = teams.insert(idx, t.team).unwrap_or(0);
++                teams_changed |= old != t.team;
++                if t.team > 0 && t.team != old && joined.contains_key(idx) {
++                    let text = format!("'{}' joined team {}", name_of(&supplied_infos, t.cid), t.team);
++                    pending.push(chat_msg(0, -1, &text));
++                }
++            }
++            Item::PlayerFinish(f) => {
++                finished.push(f.cid);
++                let time_ms = scan
++                    .runs
++                    .iter()
++                    .find(|r| r.cid == f.cid && r.start == current_tick.saturating_sub(f.time_ticks) && r.finish == current_tick)
++                    .map_or(ticks_to_ms(f.time_ticks), |r| r.time_ms);
++                let text = format!("{} finished in: {}", name_of(&supplied_infos, f.cid), race_time(time_ms));
++                pending.push(chat_msg(0, -1, &text));
++                pending.push(race_finish_msg(f.cid, time_ms));
++                if let Some(start) = race_starts.remove(f.cid.assert_usize()) {
++                    let exact = scan.runs.iter().any(|r| r.cid == f.cid && r.start == start);
++                    stat_starts_exact += exact as u64;
++                }
++            }
++            Item::ConsoleCommand(ref c) => {
++                if c.cid >= 0 && c.cmd == b"emote" {
++                    if let Some(emote) = c.args.get(0).and_then(|a| emote_from_name(a)) {
++                        let seconds = c
++                            .args
++                            .get(1)
++                            .map(|a| String::from_utf8_lossy(a).trim().parse::<i32>().unwrap_or(0))
++                            .unwrap_or(1);
++                        let until = last_tick.saturating_add(seconds.max(1).min(86400) * TICKS_PER_SECOND);
++                        let idx = c.cid.assert_usize();
++                        // The server ignores the next one for a second
++                        if emotes.get(idx).map_or(true, |e| last_tick > e.2 + TICKS_PER_SECOND) {
++                            emotes.insert(idx, (emote, until, last_tick));
++                        }
++                    }
++                } else if c.cid >= 0 && c.cmd == b"eyeemote" {
++                    match c.args.get(0).map(|a| a.to_ascii_lowercase()) {
++                        Some(ref a) if &a[..] == b"off" => {
++                            eye_emotes_off.insert(c.cid.assert_usize(), true);
++                        }
++                        Some(ref a) if &a[..] == b"on" => {
++                            eye_emotes_off.remove(c.cid.assert_usize());
++                        }
++                        _ => {}
++                    }
++                }
++                let text = c.args.iter().map(|a| String::from_utf8_lossy(a)).collect::<Vec<_>>().join(" ");
++                if text.is_empty() {
++                } else if c.cid < 0 && c.cmd == b"say" {
++                    pending.push(chat_msg(0, -1, &text));
++                } else if c.cid < 0 && c.cmd == b"broadcast" {
++                    pending.push(broadcast_msg(text.as_bytes()));
++                } else if c.cid >= 0 && c.cmd == b"me" {
++                    let line = format!("### '{}' {}", name_of(&supplied_infos, c.cid), text);
++                    pending.push(chat_msg(0, -1, &line));
++                }
++            }
++            Item::TeamFinish(f) => {
++                let members: Vec<String> = teams
++                    .iter()
++                    .filter(|&(_, &team)| team == f.team)
++                    .map(|(cid, _)| name_of(&supplied_infos, cid as i32))
++                    .collect();
++                let text = format!("Team {} ({}) finished in: {}", f.team, members.join(", "), race_time(ticks_to_ms(f.time_ticks)));
++                pending.push(chat_msg(0, -1, &text));
++            }
++            Item::Drop(d) => {
++                let idx = d.cid.assert_usize();
++                if joined.remove(idx).is_some() {
++                    let reason = String::from_utf8_lossy(d.reason);
++                    let mut text = format!("'{}' has left the game", name_of(&supplied_infos, d.cid));
++                    if !reason.is_empty() {
++                        text.push_str(&format!(" ({})", reason));
++                    }
++                    pending.push(chat_msg(0, -1, &text));
++                }
++                teams_changed |= teams.remove(idx).unwrap_or(0) != 0;
++                spectators.remove(idx);
++                emotes.remove(idx);
++                season_eyes.remove(idx);
++                used_inputs.remove(idx);
++                eye_emotes_off.remove(idx);
++                race_starts.remove(idx);
++                // Don't follow a different player who later reuses this client ID
++                if follow == Some(d.cid) && start_tick.map_or(false, |s| last_tick >= s) {
++                    follow = None;
++                }
++                pstates.remove(idx);
++                inputs.remove(idx);
++                prev_pos.remove(idx);
++                supplied_infos.remove(idx);
++            }
++            Item::PlayerName(pn) => {
++                let idx = pn.cid.assert_usize();
++                let entry = supplied_infos.entry(idx).or_insert_with(Info::default);
++                entry.name = copy_trunc(pn.name);
++            }
+             Item::Message(msg) => {
++                let cidx = msg.cid.assert_usize();
++                let is7 = ver7.get(cidx).cloned().unwrap_or(false);
++                let mut raw = Unpacker::new(msg.msg);
++                if let Ok(header) = raw.read_int(&mut Ignore) {
++                    let id = header >> 1;
++                    if header & 1 == 0 && id == if is7 { 24 } else { 17 } {
++                        // Chat: 0.6 = team, text; 0.7 = mode, target, text
++                        let mode = raw.read_int(&mut Ignore).unwrap_or(0);
++                        if is7 {
++                            let _ = raw.read_int(&mut Ignore);
++                        }
++                        if let Ok(text) = raw.read_string() {
++                            let text = String::from_utf8_lossy(text);
++                            // Commands (incl. whispers) were never shown as chat; 0.7 mode 3 is a whisper
++                            if !text.is_empty() && !text.starts_with('/') && !(is7 && mode == 3) {
++                                let team = if is7 { (mode == 2) as i32 } else { (mode != 0) as i32 };
++                                if joined.contains_key(cidx) || th.player_pos(msg.cid).is_some() {
++                                    pending.push(chat_msg(team, msg.cid, &text));
++                                } else {
++                                    let line = format!("{}: {}", name_of(&supplied_infos, msg.cid), text);
++                                    pending.push(chat_msg(team, -1, &line));
++                                }
++                            }
++                        }
++                    } else if header & 1 == 0 && id == if is7 { game7::CL_START_INFO } else { game_ddnet::CL_START_INFO } {
++                        // Start info: announce the join once
++                        if let Ok(name) = raw.read_string() {
++                            if joined.insert(cidx, true).is_none() {
++                                let text = format!("'{}' entered and joined the game", String::from_utf8_lossy(name));
++                                pending.push(chat_msg(0, -1, &text));
++                            }
++                        }
++                    } else if header & 1 == 0 && id == if is7 { game7::CL_SET_TEAM } else { game_ddnet::CL_SET_TEAM } {
++                        if let Ok(team) = raw.read_int(&mut Ignore) {
++                            let spec = team == -1;
++                            if joined.contains_key(cidx) && spec != spectators.contains_key(cidx) {
++                                if spec {
++                                    spectators.insert(cidx, true);
++                                } else {
++                                    spectators.remove(cidx);
++                                }
++                                let text = format!(
++                                    "'{}' joined the {}",
++                                    name_of(&supplied_infos, msg.cid),
++                                    if spec { "spectators" } else { "game" },
++                                );
++                                pending.push(chat_msg(0, -1, &text));
++                            }
++                        }
++                    } else if header & 1 == 0 && id == if is7 { game7::CL_CALL_VOTE } else { game_ddnet::CL_CALL_VOTE } {
++                        if let (Ok(kind), Ok(value), Ok(reason)) = (raw.read_string(), raw.read_string(), raw.read_string()) {
++                            let name = name_of(&supplied_infos, msg.cid);
++                            let value = String::from_utf8_lossy(value).into_owned();
++                            let reason = if reason.is_empty() {
++                                "No reason given".to_string()
++                            } else {
++                                String::from_utf8_lossy(reason).into_owned()
++                            };
++                            let target = value
++                                .trim()
++                                .parse::<i32>()
++                                .ok()
++                                .filter(|&c| c >= 0)
++                                .map(|c| name_of(&supplied_infos, c))
++                                .unwrap_or_else(|| value.clone());
++                            let text = match kind {
++                                b"kick" => format!("'{}' called for vote to kick '{}' ({})", name, target, reason),
++                                b"spectate" => format!("'{}' called for vote to move '{}' to spectators ({})", name, target, reason),
++                                _ => format!("'{}' called vote to change server option '{}' ({})", name, value, reason),
++                            };
++                            pending.push(chat_msg(0, -1, &text));
++                        }
++                    } else if header & 1 == 0 && id == if is7 { game7::CL_EMOTICON } else { game_ddnet::CL_EMOTICON } {
++                        if let Ok(emoticon) = raw.read_int(&mut Ignore) {
++                            if emoticon >= 0 && emoticon < 16 && th.player_pos(msg.cid).is_some() {
++                                pending.push(emoticon_msg(msg.cid, emoticon));
++                                if !eye_emotes_off.contains_key(cidx) {
++                                    if let Some(st) = pstates.get_mut(cidx) {
++                                        st.eyes = Some((emote_for_emoticon(emoticon), last_tick + 2 * TICKS_PER_SECOND));
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++
+                 let mut p = Unpacker::new(msg.msg);
+                 if !ver7.get(msg.cid.assert_usize()).cloned().unwrap_or(false) {
+                     if let Ok(m) = GameDdnet::decode(&mut Ignore, &mut p) {
+@@ -153,38 +1585,149 @@ fn process(in_: &Path, out: &Path) -> Result<(), String> {
+                                 supplied_infos.insert(msg.cid.assert_usize(), i.into());
+                             }
+                             GameDdnet::ClChangeInfo(i) => {
++                                let old_name = name_of(&supplied_infos, msg.cid);
++                                let new_name = String::from_utf8_lossy(i.name).into_owned();
++                                if joined.contains_key(cidx) && !new_name.is_empty() && old_name != new_name {
++                                    let text = format!("'{}' changed name to '{}'", old_name, new_name);
++                                    pending.push(chat_msg(0, -1, &text));
++                                }
+                                 supplied_infos.insert(msg.cid.assert_usize(), i.into());
+                             }
+                             _ => {}
+                         }
+                     }
+-                } else {
+-                    if let Ok(m) = Game7::decode(&mut Ignore, &mut p) {
+-                        match m {
+-                            Game7::ClStartInfo(i) => {
+-                                supplied_infos.insert(msg.cid.assert_usize(), i.into());
+-                            }
+-                            _ => {}
++                } else if let Ok(m) = Game7::decode(&mut Ignore, &mut p) {
++                    match m {
++                        Game7::ClStartInfo(i) => {
++                            supplied_infos.insert(msg.cid.assert_usize(), i.into());
+                         }
++                        Game7::ClSkinChange(i) => {
++                            let skin = skin_from_7(&i.skin_part_names, &i.use_custom_colors, &i.skin_part_colors);
++                            let info = supplied_infos.entry(cidx).or_insert_with(Info::default);
++                            info.skin = copy_trunc(skin.0);
++                            info.use_custom_color = skin.1;
++                            info.color_body = skin.2;
++                            info.color_feet = skin.3;
++                        }
++                        _ => {}
+                     }
+                 }
+             }
+             _ => {}
+         }
++
+         for tick in do_ticks {
+-            for cid in th.cids() {
++            if let Some(et) = end_tick {
++                if tick > et {
++                    break;
++                }
++            }
++            stat_ticks += 1;
++            builder.wanted = start_tick.map_or(true, |st| tick >= st);
++            // Sounds that the server sent in this tick, and where
++            let mut sounds: Vec<(Sound, vec2)> = Vec::new();
++            // Snapshot player positions for player-hook collision checks
++            let mut active_positions: Vec<(i32, vec2)> = Vec::new();
++            for cid in th.cids().filter(|&cid| wanted(cid)) {
++                if let Some(pos) = th.player_pos(cid) {
++                    active_positions.push((cid, vec2::new(pos.x as f32, pos.y as f32)));
++                }
++            }
++
++            // Step active projectiles (wall collision if map loaded, or rocket-jump explosion detection)
++            let mut new_explosions: Vec<ActiveExplosion> = Vec::new();
++            let mut stars: Vec<snap_obj::DamageInd> = Vec::new();
++            projectiles.retain(|proj| {
++                let age = tick - proj.start_tick;
++                if age < 0 || age > proj.life_ticks && proj.weapon != WEAPON_GRENADE {
++                    return false;
++                }
++                if th.player_pos(proj.owner).is_none() && (tuning.kill_grenades || proj.weapon != WEAPON_GRENADE) {
++                    return false;
++                }
++                let t_cur = age as f32 / TICKS_PER_SECOND as f32;
++                let cur_pos = calc_proj_pos(proj.start_pos, proj.dir, proj.curvature, proj.speed, t_cur);
++
++                if let Some(ref cmap) = map_collision {
++                    let t_prev = (age - 1).max(0) as f32 / TICKS_PER_SECOND as f32;
++                    let prev_p = calc_proj_pos(proj.start_pos, proj.dir, proj.curvature, proj.speed, t_prev);
++                    if let Some((_, hit_pos, _)) = cmap.intersect_line(prev_p, cur_pos) {
++                        if proj.weapon == WEAPON_GRENADE {
++                            let eid = next_expl_id;
++                            next_expl_id = next_expl_id.wrapping_add(1) & 0x7FFF;
++                            new_explosions.push(ActiveExplosion { id: eid, owner: proj.owner, pos: hit_pos, tick });
++                            stat_explosions += 1;
++                        } else if proj.weapon == WEAPON_PISTOL {
++                            stars.extend(damage_stars(cur_pos, -proj.dir.x.atan2(proj.dir.y), 10));
++                        }
++                        return false;
++                    }
++                }
++                // A grenade that hits nothing explodes at the end of its time
++                if age > proj.life_ticks {
++                    let eid = next_expl_id;
++                    next_expl_id = next_expl_id.wrapping_add(1) & 0x7FFF;
++                    new_explosions.push(ActiveExplosion { id: eid, owner: proj.owner, pos: cur_pos, tick });
++                    stat_explosions += 1;
++                    return false;
++                }
++                if map_collision.is_none() && proj.weapon == WEAPON_GRENADE && age >= 1 {
++                    // Without map collision, detect likely rocket-jump explosion via sudden owner velocity kick
++                    if let Some(pos) = th.player_pos(proj.owner) {
++                        let cidx = proj.owner.assert_usize();
++                        if let (Some(ppos), Some(st)) = (prev_pos.get(cidx), pstates.get(cidx)) {
++                            let cur_v = vec2::new((pos.x - ppos.x) as f32, (pos.y - ppos.y) as f32);
++                            let dv = vec2::distance(cur_v, st.prev_vel);
++                            let pdist = vec2::distance(vec2::new(pos.x as f32, pos.y as f32), cur_pos);
++                            if pdist < 135.0 && dv > 4.5 {
++                                let eid = next_expl_id;
++                                next_expl_id = next_expl_id.wrapping_add(1) & 0x7FFF;
++                                new_explosions.push(ActiveExplosion { id: eid, owner: proj.owner, pos: cur_pos, tick });
++                                stat_explosions += 1;
++                                return false;
++                            }
++                        }
++                    }
++                }
++                true
++            });
++            for ex in &new_explosions {
++                let owner = ex.owner.assert_usize();
++                let pos = match prev_pos.get(owner) {
++                    Some(p) if th.player_pos(ex.owner).is_some() => vec2::new(p.x as f32, p.y as f32),
++                    _ => continue,
++                };
++                let near = 1.0 - ((vec2::distance(pos, ex.pos) - 48.0) / (135.0 - 48.0)).max(0.0).min(1.0);
++                let damage = (6.0 * near) as i32;
++                if damage > 0 {
++                    if let Some(st) = pstates.get_mut(owner) {
++                        st.eyes = Some((Emote::Pain, tick + TICKS_PER_SECOND / 2));
++                    }
++                }
++                if damage > 0 && tuning.damage {
++                    let count = hits.get(owner).filter(|h| tick < h.0 + 25).map_or(0, |h| h.1 + 1);
++                    hits.insert(owner, (tick, count));
++                    stars.extend(damage_stars(pos, count as f32 * 0.25, (damage / 2).max(1)));
++                    let left = pstates.get_mut(owner).map_or(0, |st| st.hurt((damage / 2).max(1)));
++                    sounds.push((if left > 2 { Sound::PlayerPainLong } else { Sound::PlayerPainShort }, pos));
++                }
++            }
++            explosions.extend(new_explosions);
++            explosions.retain(|ex| tick - ex.tick <= 2);
++            lasers.retain(|lz| tick <= lz.end_tick);
++
++            for cid in th.cids().filter(|&cid| wanted(cid)) {
++                let cidx = cid.assert_usize();
+                 let maybe_pos = th.player_pos(cid);
+-                if let Some(pos) = maybe_pos {
+-                    let ppos = prev_pos.get(cid.assert_usize()).cloned().unwrap_or(pos);
+-                    let default = PlayerInput::default();
+-                    let input = inputs.get(cid.assert_usize()).unwrap_or(&default);
+-                    let info = &supplied_infos[cid.assert_usize()];
++                // Connected players stay in the snapshot while dead or spectating. The client needs
++                // this to show their messages, and it would permanently switch to the free camera
++                // if the followed (local) player was missing from a single snapshot.
++                if builder.wanted && (maybe_pos.is_some() || joined.contains_key(cidx) || follow == Some(cid)) {
++                    // Safe client info lookup (never panics if ClStartInfo wasn't recorded)
++                    let info = supplied_infos.get(cidx).unwrap_or(&default_info);
+                     let name: &[u8] = if !info.name.is_empty() {
+                         &info.name
+                     } else {
+-                        // Theoretically we have to track all the names. We
+-                        // don't do that, so just pretend we care and do the
+-                        // common case.
+                         b"(1)"
+                     };
+                     let client_info = snap_obj::ClientInfo {
+@@ -197,66 +1740,498 @@ fn process(in_: &Path, out: &Path) -> Result<(), String> {
+                         color_feet: info.color_feet,
+                     };
+                     let player_info = snap_obj::PlayerInfo {
+-                        local: 0,
++                        local: (follow == Some(cid)) as i32,
+                         client_id: cid,
+-                        team: Team::Red,
++                        team: if maybe_pos.is_none() && spectators.contains_key(cidx) { Team::Spectators } else { Team::Red },
+                         score: -9999,
+                         latency: 0,
+                     };
+-                    let target = vec2::new(input.target_x as f32, input.target_y as f32);
++                    builder
++                        .add_item(
++                            snap_obj::CLIENT_INFO.into(),
++                            cid.assert_u16(),
++                            client_info.encode(),
++                        )
++                        .unwrap();
++                    builder
++                        .add_item(
++                            snap_obj::PLAYER_INFO.into(),
++                            cid.assert_u16(),
++                            player_info.encode(),
++                        )
++                        .unwrap();
++                }
++                if let Some(pos) = maybe_pos {
++                    let restart_from = prev_pos.get(cidx).cloned().filter(|&from| {
++                        let vel = pstates.get(cidx).map_or(vec2::new(0.0, 0.0), |st| st.prev_vel);
++                        map_collision.as_ref().map_or(false, |m| m.is_restart(from, pos, vel))
++                    });
++                    if let Some(from) = restart_from {
++                        prev_pos.remove(cidx);
++                        race_starts.remove(cidx);
++                        projectiles.retain(|p| p.owner != cid || (p.weapon == WEAPON_GRENADE && !tuning.kill_grenades));
++                        pending.push(kill_msg(cid));
++                        sounds.push((Sound::PlayerDie, vec2::new(from.x as f32, from.y as f32)));
++                        let death = snap_obj::Death {
++                            common: snap_obj::Common { x: from.x, y: from.y },
++                            client_id: cid,
++                        };
++                        let _ = builder.add_item(snap_obj::DEATH.into(), cid.assert_u16(), death.encode());
++                    }
++                    let is_respawn = !prev_pos.contains_key(cidx);
++                    let cur_pos_f = vec2::new(pos.x as f32, pos.y as f32);
++                    let ppos = prev_pos.get(cidx).cloned().unwrap_or(pos);
++                    let vel_f = if is_respawn {
++                        vec2::new(0.0, 0.0)
++                    } else {
++                        vec2::new((pos.x - ppos.x) as f32, (pos.y - ppos.y) as f32)
++                    };
++                    if let Some(ref cmap) = map_collision {
++                        if cmap.enters_start(vec2::new(ppos.x as f32, ppos.y as f32), cur_pos_f) {
++                            race_starts.insert(cidx, tick + 1);
++                        }
++                    }
++                    let default_input = PlayerInput::default();
++                    let input = inputs.get(cidx).unwrap_or(&default_input);
++                    let used = used_inputs.insert(cidx, *input).unwrap_or(*input);
++                    let aim_dir = norm_aim(input.target_x, input.target_y);
++                    let used_aim_dir = norm_aim(used.target_x, used.target_y);
++
++                    let st = pstates.entry(cidx).or_insert_with(PlayerState::default);
++                    if is_respawn {
++                        st.hook_state = HOOK_IDLE;
++                        st.hook_tick = 0;
++                        st.hooked_player = -1;
++                        st.jumped_total = 0;
++                        st.jumped = 0;
++                        st.got = tuning.spawn_weapons;
++                        st.got_flags = [false; 2];
++                        (st.health, st.armor, st.ammo) = (10, if tuning.damage && !tuning.fastcap { 0 } else { 10 }, 10);
++                        st.eyes = None;
++                        st.last_action = -1;
++                        // One of them passes right away below
++                        st.reload_timer = if tuning.spawn_reload > 0 { tuning.spawn_reload + 1 } else { 0 };
++                        taken.retain(|&(owner, _), _| owner != cid);
++                        st.weapon = if st.got[WEAPON_GRENADE as usize] { WEAPON_GRENADE } else { WEAPON_PISTOL };
++                        st.queued_weapon = None;
++                        st.last_next_weapon = input.next_weapon;
++                        st.last_prev_weapon = input.prev_weapon;
++                        let spawn = snap_obj::Spawn {
++                            common: snap_obj::Common { x: pos.x, y: pos.y },
++                        };
++                        let _ = builder.add_item(snap_obj::SPAWN.into(), cid.assert_u16(), spawn.encode());
++                    }
++
++                    if finished.contains(&cid) {
++                        let finish = snap_obj::Finish { common: snap_obj::Common { x: ppos.x, y: ppos.y } };
++                        let _ = builder.add_item(snap_obj::FINISH.into(), cid.assert_u16(), finish.encode());
++                    }
++
++                    if let Some(cmap) = map_collision.as_ref().filter(|_| tuning.fastcap) {
++                        let from = vec2::new(ppos.x as f32, ppos.y as f32);
++                        let steps = vec2::distance(from, cur_pos_f) as i32;
++                        for (team, flag) in cmap.flags.iter().enumerate() {
++                            let flag = match flag {
++                                Some(f) if !st.got_flags[team] && steps > 0 => *f,
++                                _ => continue,
++                            };
++                            let touched = (0..=steps)
++                                .any(|i| vec2::distance(vec2::mix(from, cur_pos_f, i as f32 / steps as f32), flag) < FLAG_DISTANCE);
++                            if touched {
++                                sounds.push((if st.got_flags[1 - team] { Sound::CtfCapture } else { Sound::CtfGrabPl }, cur_pos_f));
++                                st.got_flags[team] = true;
++                            }
++                        }
++                    }
++
++                    // 1. Track weapon selection
++                    let last_weapon = st.weapon;
++                    let last_queued = st.queued_weapon;
++                    if let Some(ref cmap) = map_collision.as_ref().filter(|m| m.exact && (tuning.pickups || tuning.damage)) {
++                        // The server checks them before it moves the players
++                        let from = vec2::new(ppos.x as f32, ppos.y as f32);
++                        for (id, p) in cmap.pickups.iter().enumerate() {
++                            if is_respawn || vec2::distance(p.pos, from) >= CHARACTER_PHYS_SIZE + 20.0 {
++                                continue;
++                            }
++                            if tuning.damage {
++                                if taken.get(&(cid, id)).map_or(false, |&back| tick < back) {
++                                    continue;
++                                }
++                                if taken.remove(&(cid, id)).is_some() && p.type_ == PICKUP_WEAPON {
++                                    sounds.push((Sound::WeaponSpawn, p.pos));
++                                }
++                                let (value, amount, sound) = match p.type_ {
++                                    PICKUP_HEALTH => (&mut st.health, 1, Sound::PickupHealth),
++                                    PICKUP_ARMOR => (&mut st.armor, 1, Sound::PickupArmor),
++                                    _ => (&mut st.ammo, 10, Sound::PickupGrenade),
++                                };
++                                let new = p.type_ == PICKUP_WEAPON && !st.got[p.subtype as usize];
++                                if *value < 10 || new {
++                                    *value = (*value + amount).min(10);
++                                    if new {
++                                        st.got[p.subtype as usize] = true;
++                                    }
++                                    taken.insert((cid, id), tick + PICKUP_RESPAWN + 1);
++                                    sounds.push((sound, p.pos));
++                                }
++                                continue;
++                            }
++                            if p.type_ == PICKUP_WEAPON && !st.got[p.subtype as usize] {
++                                st.got[p.subtype as usize] = true;
++                                let sound = if p.subtype == WEAPON_GRENADE { Sound::PickupGrenade } else { Sound::PickupShotgun };
++                                sounds.push((sound, p.pos));
++                            } else if p.type_ == PICKUP_ARMOR && tuning.armor_strips {
++                                if st.got[WEAPON_SHOTGUN as usize..].iter().any(|&g| g) {
++                                    sounds.push((Sound::PickupArmor, p.pos));
++                                }
++                                st.got = tuning.spawn_weapons;
++                                if st.weapon >= WEAPON_SHOTGUN {
++                                    st.weapon = WEAPON_HAMMER;
++                                }
++                            }
++                        }
++                    } else if tuning.pickups {
++                        // Unknown version of the map: believe what the player selects
++                        st.got[WEAPON_GRENADE as usize] = true;
++                        if (1..=5).contains(&input.wanted_weapon) {
++                            st.got[input.wanted_weapon as usize - 1] = true;
++                        }
++                    }
++                    // The same steps as on the server
++                    let mut wanted = st.queued_weapon.unwrap_or(st.weapon);
++                    for _ in 0..count_presses(st.last_next_weapon, input.next_weapon) {
++                        wanted = (1..=6).map(|i| (wanted + i) % 6).find(|&w| st.got[w as usize]).unwrap_or(wanted);
++                    }
++                    for _ in 0..count_presses(st.last_prev_weapon, input.prev_weapon) {
++                        wanted = (1..=6).map(|i| (wanted + 6 - i) % 6).find(|&w| st.got[w as usize]).unwrap_or(wanted);
++                    }
++                    st.last_next_weapon = input.next_weapon;
++                    st.last_prev_weapon = input.prev_weapon;
++                    if input.wanted_weapon != 0 {
++                        // The server takes the number from the input before
++                        wanted = used.wanted_weapon - 1;
++                    }
++                    if (0..6).contains(&wanted) && wanted != st.weapon && st.got[wanted as usize] {
++                        st.queued_weapon = Some(wanted);
++                    }
++                    let last_reload = st.reload_timer;
++                    if st.reload_timer <= 1 {
++                        if let Some(weapon) = st.queued_weapon.take() {
++                            st.weapon = weapon;
++                        }
++                    }
++                    if st.weapon != last_weapon && !is_respawn {
++                        sounds.push((Sound::WeaponSwitch, cur_pos_f));
++                    }
++
++                    // Weapons are switched and used as soon as the input arrives, that's after the server
++                    // has sent the tick. A switch that had to wait for the reload is part of the tick.
++                    let at_once = !is_respawn && last_queued != Some(st.weapon) && last_reload == 0;
++                    let shown_weapon = if at_once && st.got[last_weapon as usize] { last_weapon } else { st.weapon };
++                    let shown_attack_tick = st.attack_tick;
++
++                    // 2. Track jump counter (clamped to DDNet's 0..=255 range; reset on landing/flat vertical vel)
++                    let from = vec2::new(ppos.x as f32, ppos.y as f32);
++                    let up = -vel_f.y;
++                    let grounded = match map_collision {
++                        Some(ref cmap) => cmap.is_grounded(from),
++                        None => st.prev_vel.y.abs() < 0.5 && (up > 12.5 || up.abs() < 0.5),
++                    };
++                    if is_respawn {
++                    } else if used.jump == 0 {
++                        st.jumped &= !1;
++                    } else if st.jumped & 1 == 0 {
++                        if grounded {
++                            st.jumped |= 1;
++                            if up > 0.5 {
++                                sounds.push((Sound::PlayerJump, cur_pos_f));
++                            }
++                        } else if st.jumped & 2 == 0 {
++                            // The game plays the sound of this one by itself
++                            st.jumped |= 3;
++                            st.jumped_total = (st.jumped_total + 1).min(255);
++                        } else if (up - 12.0).abs() <= if st.hook_state == HOOK_GRABBED { 4.0 } else { 1.0 } {
++                            // Something gave the player another jump
++                            st.jumped |= 3;
++                            st.jumped_total = (st.jumped_total + 1).min(255);
++                            sounds.push((Sound::PlayerAirjump, cur_pos_f));
++                        }
++                    }
++                    if grounded {
++                        st.jumped &= !2;
++                        st.jumped_total = 0;
++                    }
++
++                    // 3. Track firing -> attack_tick, projectiles, lasers
++                    if st.reload_timer > 0 {
++                        st.reload_timer -= 1;
++                    }
++                    let fire_pressed = (input.fire & 1) != 0;
++                    let fire_diff = input.fire.wrapping_sub(st.last_fire);
++                    let fire_edge = input.fire != st.last_fire && (fire_pressed || fire_diff >= 2);
++                    // Hammer and pistol need a press for each shot
++                    let automatic = st.weapon >= WEAPON_SHOTGUN && fire_pressed;
++                    let fire_trigger = fire_edge || automatic;
++                    if input.fire != st.last_fire {
++                        st.last_fire = input.fire;
++                    }
++
++                    let counts_ammo = tuning.damage && st.weapon == WEAPON_GRENADE && map_collision.as_ref().map_or(false, |m| m.exact);
++                    let mut ammo_shown = 0;
++                    if fire_trigger && st.reload_timer == 0 && !(counts_ammo && st.ammo == 0) {
++                        if counts_ammo {
++                            st.ammo -= 1;
++                            // A press arrives after the server sent this tick, so it shows in the next one
++                            ammo_shown = 1;
++                        }
++                        st.attack_tick = tick;
++                        st.reload_timer = fire_delay_ticks(st.weapon);
++                        let sound = match st.weapon {
++                            WEAPON_HAMMER => Some(Sound::HammerFire),
++                            WEAPON_PISTOL => Some(Sound::GunFire),
++                            WEAPON_SHOTGUN => Some(Sound::ShotgunFire),
++                            WEAPON_GRENADE => Some(Sound::GrenadeFire),
++                            WEAPON_RIFLE => Some(Sound::RifleFire),
++                            WEAPON_NINJA => Some(Sound::NinjaFire),
++                            _ => None,
++                        };
++                        sounds.extend(sound.map(|s| (s, cur_pos_f)));
++                        let proj_start = cur_pos_f + aim_dir * (CHARACTER_PHYS_SIZE * 0.75);
++                        match st.weapon {
++                            WEAPON_GRENADE => {
++                                let pid = next_proj_id;
++                                next_proj_id = next_proj_id.wrapping_add(1) & 0x7FFF;
++                                stat_grenades += 1;
++                                projectiles.push(ActiveProjectile {
++                                    id: pid,
++                                    owner: cid,
++                                    weapon: WEAPON_GRENADE,
++                                    start_pos: proj_start,
++                                    dir: aim_dir,
++                                    start_tick: tick,
++                                    life_ticks: (2.0 * TICKS_PER_SECOND as f32) as i32,
++                                    curvature: tuning.grenade_curvature,
++                                    speed: tuning.grenade_speed,
++                                });
++                            }
++                            WEAPON_PISTOL => {
++                                let pid = next_proj_id;
++                                next_proj_id = next_proj_id.wrapping_add(1) & 0x7FFF;
++                                stat_guns += 1;
++                                projectiles.push(ActiveProjectile {
++                                    id: pid,
++                                    owner: cid,
++                                    weapon: WEAPON_PISTOL,
++                                    start_pos: proj_start,
++                                    dir: aim_dir,
++                                    start_tick: tick,
++                                    life_ticks: (2.0 * TICKS_PER_SECOND as f32) as i32,
++                                    curvature: tuning.gun_curvature,
++                                    speed: tuning.gun_speed,
++                                });
++                            }
++                            WEAPON_SHOTGUN => {
++                                stat_shotguns += 1;
++                                let base_angle = aim_dir.y.atan2(aim_dir.x);
++                                for i in -2..=2 {
++                                    let pid = next_proj_id;
++                                    next_proj_id = next_proj_id.wrapping_add(1) & 0x7FFF;
++                                    let ang = base_angle + (i as f32) * 0.07;
++                                    let d = vec2::new(ang.cos(), ang.sin());
++                                    projectiles.push(ActiveProjectile {
++                                        id: pid,
++                                        owner: cid,
++                                        weapon: WEAPON_SHOTGUN,
++                                        start_pos: cur_pos_f + d * (CHARACTER_PHYS_SIZE * 0.75),
++                                        dir: d,
++                                        start_tick: tick,
++                                        life_ticks: 10,
++                                        curvature: tuning.shotgun_curvature,
++                                        speed: tuning.shotgun_speed,
++                                    });
++                                }
++                            }
++                            WEAPON_RIFLE => {
++                                let mut to = cur_pos_f + aim_dir * tuning.laser_reach;
++                                if let Some(ref cmap) = map_collision {
++                                    if let Some((_, _, before_hit)) = cmap.intersect_line(cur_pos_f, to) {
++                                        to = before_hit;
++                                    }
++                                }
++                                let lid = next_laser_id;
++                                next_laser_id = next_laser_id.wrapping_add(1) & 0x7FFF;
++                                stat_lasers += 1;
++                                lasers.push(ActiveLaser {
++                                    id: lid,
++                                    from: cur_pos_f,
++                                    to,
++                                    start_tick: tick,
++                                    end_tick: tick + 8,
++                                });
++                            }
++                            _ => {}
++                        }
++                    }
++
++                    // 4. Simulate hook state machine
++                    // The hook moves before the player does
++                    if is_respawn {
++                    } else if used.hook == 0 {
++                        st.hook_state = HOOK_IDLE;
++                        st.hook_tick = 0;
++                        st.hooked_player = -1;
++                    } else if st.hook_state == HOOK_IDLE {
++                        st.hook_state = HOOK_FLYING;
++                        st.hook_dir = used_aim_dir;
++                        st.hook_pos = from + used_aim_dir * (CHARACTER_PHYS_SIZE * 1.5);
++                        st.hook_tick = 0;
++                        st.hooked_player = -1;
++                    }
++
++                    if st.hook_state == HOOK_IDLE {
++                        st.hook_pos = from;
++                    } else if st.hook_state >= HOOK_RETRACT_START && st.hook_state < HOOK_RETRACT_END {
++                        st.hook_state += 1;
++                    } else if st.hook_state == HOOK_RETRACT_END {
++                        st.hook_state = HOOK_RETRACTED;
++                    } else if st.hook_state == HOOK_FLYING {
++                        let mut new_pos = st.hook_pos + st.hook_dir * tuning.hook_fire_speed;
++                        let mut too_long = false;
++                        if vec2::distance(from, new_pos) > tuning.hook_length {
++                            let d = new_pos - from;
++                            new_pos = from + d * (tuning.hook_length / vec2::distance(from, new_pos));
++                            too_long = true;
++                        }
++                        let hit = map_collision.as_ref().and_then(|cmap| cmap.intersect_hook(st.hook_pos, new_pos));
++                        if let Some((_, hit_pos)) = hit {
++                            new_pos = hit_pos;
++                        }
++                        // Check the other players first
++                        let mut hit_player = None;
++                        for &(other_cid, _) in &active_positions {
++                            if other_cid == cid || !tuning.player_hooking {
++                                continue;
++                            }
++                            let other_pos = match prev_pos.get(other_cid.assert_usize()) {
++                                Some(p) => vec2::new(p.x as f32, p.y as f32),
++                                None => continue,
++                            };
++                            let closest = other_pos.closest_point_on_line(st.hook_pos, new_pos);
++                            if vec2::distance(other_pos, closest) < CHARACTER_PHYS_SIZE + 2.0 {
++                                hit_player = Some((other_cid, other_pos));
++                                break;
++                            }
++                        }
++                        if let Some((other_cid, other_pos)) = hit_player {
++                            sounds.push((Sound::HookAttachPlayer, cur_pos_f));
++                            st.hooked_player = other_cid;
++                            st.hook_pos = other_pos;
++                            st.hook_state = HOOK_GRABBED;
++                        } else {
++                            st.hook_pos = new_pos;
++                            match hit {
++                                // Without a map, the end of the hook is the best guess for a wall
++                                None if too_long && map_collision.is_none() => st.hook_state = HOOK_GRABBED,
++                                None if too_long => st.hook_state = HOOK_RETRACT_START,
++                                None => {}
++                                Some(_) if too_long => st.hook_state = HOOK_RETRACT_START,
++                                Some((TILE_NOHOOK, _)) => {
++                                    st.hook_state = HOOK_RETRACT_START;
++                                    sounds.push((Sound::HookNoattach, cur_pos_f));
++                                }
++                                Some(_) => {
++                                    st.hook_state = HOOK_GRABBED;
++                                    sounds.push((Sound::HookAttachGround, cur_pos_f));
++                                }
++                            }
++                        }
++                    }
++                    if st.hook_state == HOOK_GRABBED {
++                        if st.hooked_player != -1 {
++                            if let Some(p) = prev_pos.get(st.hooked_player.assert_usize()) {
++                                st.hook_pos = vec2::new(p.x as f32, p.y as f32);
++                            }
++                        }
++                        st.hook_tick += 1;
++                        if st.hooked_player != -1 && (st.hook_tick > 60 || th.player_pos(st.hooked_player).is_none()) {
++                            st.hooked_player = -1;
++                            st.hook_state = HOOK_RETRACTED;
++                            st.hook_pos = from;
++                        }
++                    }
++
++                    if st.hook_state == HOOK_FLYING || st.hook_state == HOOK_GRABBED {
++                        stat_hook_ticks += 1;
++                        if st.hooked_player != -1 {
++                            stat_player_hooks += 1;
++                        }
++                    }
++
++                    st.prev_vel = vel_f;
++
++                    let target = vec2::new(used.target_x as f32, used.target_y as f32);
++                    let season = match season_eyes.get(cidx) {
++                        Some(&emote) => emote,
++                        None => {
++                            let emote = eyes_for_season(header_start_time.as_deref(), tick);
++                            season_eyes.insert(cidx, emote);
++                            emote
++                        }
++                    };
++                    let mut emote = match (st.eyes, emotes.get(cidx)) {
++                        (Some((emote, until)), _) if tick <= until => emote,
++                        (_, Some(&(emote, until, _))) if tick <= until => emote,
++                        _ => season,
++                    };
++                    // They blink every five seconds without a change
++                    if emote == Emote::Normal && (tick - st.last_action) % 250 > 245 {
++                        emote = Emote::Blink;
++                    }
++                    if !same_input(&used, input) {
++                        st.last_action = tick;
++                    }
++                    let hook_dx = (st.hook_dir.x * 256.0).round() as i32;
++                    let hook_dy = (st.hook_dir.y * 256.0).round() as i32;
+                     let character = snap_obj::Character {
+                         character_core: snap_obj::CharacterCore {
+-                            tick: tick,
++                            tick,
+                             x: pos.x,
+                             y: pos.y,
+-                            vel_x: pos.x - ppos.x,
+-                            vel_y: pos.y - ppos.y,
++                            vel_x: (vel_f.x * 256.0).round() as i32,
++                            vel_y: (vel_f.y * 256.0).round() as i32,
+                             angle: target.angle().to_net(),
+-                            direction: input.direction,
+-                            jumped: (input.jump != 0) as i32,
+-                            hooked_player: 0,
+-                            hook_state: -1,
+-                            hook_tick: 0,
+-                            hook_x: 0,
+-                            hook_y: 0,
+-                            hook_dx: 0,
+-                            hook_dy: 0,
++                            direction: used.direction,
++                            jumped: st.jumped,
++                            hooked_player: st.hooked_player,
++                            hook_state: st.hook_state,
++                            hook_tick: st.hook_tick,
++                            hook_x: st.hook_pos.x.round() as i32,
++                            hook_y: st.hook_pos.y.round() as i32,
++                            hook_dx,
++                            hook_dy,
+                         },
+-                        player_flags: snap_obj::PLAYERFLAG_PLAYING,
+-                        health: 10,
+-                        armor: 10,
+-                        ammo_count: 0,
+-                        weapon: WEAPON_HAMMER,
+-                        emote: Emote::Normal,
+-                        attack_tick: 0,
++                        player_flags: snap_obj::PLAYERFLAG_PLAYING | input.player_flags,
++                        health: st.health,
++                        armor: st.armor,
++                        ammo_count: if counts_ammo { st.ammo + ammo_shown } else { -1 },
++                        weapon: shown_weapon,
++                        emote,
++                        attack_tick: shown_attack_tick,
+                     };
+                     let ddnet_character = snap_obj::DdnetCharacter {
+                         flags: 0,
+                         freeze_end: snap_obj::Tick(0),
+-                        jumps: 0,
++                        jumps: 2,
+                         tele_checkpoint: -1,
+                         strong_weak_id: 0,
+-                        jumped_total: 0,
++                        jumped_total: st.jumped_total,
+                         ninja_activation_tick: snap_obj::Tick(0),
+                         freeze_start: snap_obj::Tick(0),
+-                        target_x: input.target_x,
+-                        target_y: input.target_y,
++                        target_x: used.target_x,
++                        target_y: used.target_y,
+                         tune_zone_override: -1,
+                     };
+-                    builder
+-                        .add_item(
+-                            snap_obj::CLIENT_INFO.into(),
+-                            cid.assert_u16(),
+-                            client_info.encode(),
+-                        )
+-                        .unwrap();
+-                    builder
+-                        .add_item(
+-                            snap_obj::PLAYER_INFO.into(),
+-                            cid.assert_u16(),
+-                            player_info.encode(),
+-                        )
+-                        .unwrap();
+                     builder
+                         .add_item(
+                             snap_obj::CHARACTER.into(),
+@@ -272,16 +2247,117 @@ fn process(in_: &Path, out: &Path) -> Result<(), String> {
+                         )
+                         .unwrap();
+ 
+-                    prev_pos.insert(cid.assert_usize(), pos);
+-                } else {
+-                    prev_pos.remove(cid.assert_usize());
++                    prev_pos.insert(cidx, pos);
++                } else if let Some(last) = prev_pos.remove(cidx) {
++                    race_starts.remove(cidx);
++                    if joined.contains_key(cidx) && !spectators.contains_key(cidx) {
++                        pending.push(kill_msg(cid));
++                        sounds.push((Sound::PlayerDie, vec2::new(last.x as f32, last.y as f32)));
++                        let death = snap_obj::Death {
++                            common: snap_obj::Common { x: last.x, y: last.y },
++                            client_id: cid,
++                        };
++                        let _ = builder.add_item(snap_obj::DEATH.into(), cid.assert_u16(), death.encode());
++                    }
++                }
++            }
++
++            // Emit active projectiles (grenades, pistol bullets, shotgun pellets)
++            for proj in &projectiles {
++                let obj = snap_obj::Projectile {
++                    x: proj.start_pos.x.round() as i32,
++                    y: proj.start_pos.y.round() as i32,
++                    vel_x: (proj.dir.x * 100.0).round() as i32,
++                    vel_y: (proj.dir.y * 100.0).round() as i32,
++                    type_: weapon_from_id(proj.weapon),
++                    start_tick: snap_obj::Tick(proj.start_tick),
++                };
++                builder
++                    .add_item(snap_obj::PROJECTILE.into(), proj.id, obj.encode())
++                    .unwrap();
++            }
++
++            // Emit active rifle lasers
++            for lz in &lasers {
++                let obj = snap_obj::Laser {
++                    x: lz.to.x.round() as i32,
++                    y: lz.to.y.round() as i32,
++                    from_x: lz.from.x.round() as i32,
++                    from_y: lz.from.y.round() as i32,
++                    start_tick: snap_obj::Tick(lz.start_tick),
++                };
++                builder
++                    .add_item(snap_obj::LASER.into(), lz.id, obj.encode())
++                    .unwrap();
++            }
++
++            let viewer = follow.or(match active_positions[..] {
++                [(cid, _)] => Some(cid),
++                _ => None,
++            });
++            // The followed player doesn't see the flags they already have
++            if let Some(cmap) = map_collision.as_ref().filter(|_| tuning.fastcap) {
++                let got = viewer.and_then(|cid| pstates.get(cid.assert_usize())).map_or([false; 2], |st| st.got_flags);
++                for (team, flag) in cmap.flags.iter().enumerate().filter(|&(team, _)| !got[team]) {
++                    if let Some(pos) = flag {
++                        let obj = snap_obj::Flag { x: pos.x as i32, y: pos.y as i32, team: if tuning.unique { 0 } else { team as i32 } };
++                        builder.add_item(snap_obj::FLAG.into(), team.assert_u16(), obj.encode()).unwrap();
++                    }
++                }
++            }
++
++            // Emit what can be picked up. The game can't show more than some near the players.
++            if let Some(ref cmap) = map_collision.as_ref().filter(|m| m.exact) {
++                let near = |p: &MapPickup| {
++                    cmap.pickups.len() <= 200
++                        || active_positions.iter().any(|&(_, pos)| vec2::distance(p.pos, pos) < 1200.0)
++                };
++                let there = |id: usize| viewer.and_then(|cid| taken.get(&(cid, id))).map_or(true, |&back| tick >= back);
++                for (id, p) in cmap.pickups.iter().enumerate().filter(|&(id, p)| near(p) && there(id)).take(200) {
++                    let obj = snap_obj::Pickup {
++                        x: p.pos.x as i32,
++                        y: p.pos.y as i32,
++                        type_: p.type_,
++                        subtype: p.subtype,
++                    };
++                    let _ = builder.add_item(snap_obj::PICKUP.into(), id.assert_u16(), obj.encode());
+                 }
+             }
++
++            // Emit grenade explosions
++            for ex in &explosions {
++                if ex.tick == tick {
++                    sounds.push((Sound::GrenadeExplode, ex.pos));
++                    let obj = snap_obj::Explosion {
++                        common: snap_obj::Common {
++                            x: ex.pos.x.round() as i32,
++                            y: ex.pos.y.round() as i32,
++                        },
++                    };
++                    builder
++                        .add_item(snap_obj::EXPLOSION.into(), ex.id, obj.encode())
++                        .unwrap();
++                }
++            }
++
++            // There's only one race timer per demo. Show the followed player's, or the only player's.
++            let timer_cid = follow.or(match active_positions[..] {
++                [(cid, _)] => Some(cid),
++                _ => None,
++            });
++            let race_start = timer_cid.and_then(|cid| {
++                scan.runs
++                    .iter()
++                    .find(|r| r.cid == cid && r.start <= tick && tick < r.finish)
++                    .map(|r| r.start)
++                    .or_else(|| race_starts.get(cid.assert_usize()).cloned().filter(|&start| start <= tick))
++            });
+             let game_info = snap_obj::GameInfo {
+                 game_flags: 0,
+-                game_state_flags: 0,
++                game_state_flags: if race_start.is_some() { snap_obj::GAMESTATEFLAG_RACETIME } else { 0 },
+                 round_start_tick: snap_obj::Tick(0),
+-                warmup_timer: 0,
++                // The start tick is transmitted as a negative warmup timer
++                warmup_timer: race_start.map_or(0, |start| -start),
+                 score_limit: 0,
+                 time_limit: 0,
+                 round_num: 0,
+@@ -293,61 +2369,166 @@ fn process(in_: &Path, out: &Path) -> Result<(), String> {
+ 
+             let game_info_ex = {
+                 use libtw2_gamenet_ddnet::snap_obj::*;
+-                GameInfoEx {
+-                    flags: GAMEINFOFLAG_TIMESCORE
+-                        | GAMEINFOFLAG_GAMETYPE_RACE
+-                        | GAMEINFOFLAG_GAMETYPE_DDRACE
+-                        | GAMEINFOFLAG_GAMETYPE_DDNET
+-                        | GAMEINFOFLAG_UNLIMITED_AMMO
+-                        | GAMEINFOFLAG_RACE_RECORD_MESSAGE
+-                        | GAMEINFOFLAG_ALLOW_EYE_WHEEL
+-                        | GAMEINFOFLAG_ALLOW_HOOK_COLL
+-                        | GAMEINFOFLAG_ALLOW_ZOOM
+-                        | GAMEINFOFLAG_BUG_DDRACE_GHOST
+-                        | GAMEINFOFLAG_BUG_DDRACE_INPUT
+-                        | GAMEINFOFLAG_PREDICT_DDRACE
+-                        | GAMEINFOFLAG_PREDICT_DDRACE_TILES
+-                        | GAMEINFOFLAG_ENTITIES_DDNET
+-                        | GAMEINFOFLAG_ENTITIES_DDRACE
+-                        | GAMEINFOFLAG_ENTITIES_RACE
+-                        | GAMEINFOFLAG_RACE,
+-                    version: GAMEINFO_CURVERSION,
+-                    flags2: GAMEINFOFLAG2_HUD_DDRACE,
++                if tuning.damage {
++                    // The same as on the server, with health, shields and ammo on the screen
++                    GameInfoEx {
++                        flags: GAMEINFOFLAG_TIMESCORE
++                            | GAMEINFOFLAG_GAMETYPE_RACE
++                            | GAMEINFOFLAG_GAMETYPE_FASTCAP
++                            | GAMEINFOFLAG_GAMETYPE_VANILLA
++                            | GAMEINFOFLAG_FLAG_STARTS_RACE
++                            | GAMEINFOFLAG_RACE
++                            | GAMEINFOFLAG_RACE_RECORD_MESSAGE
++                            | GAMEINFOFLAG_ALLOW_EYE_WHEEL
++                            | GAMEINFOFLAG_ALLOW_HOOK_COLL
++                            | GAMEINFOFLAG_ALLOW_ZOOM
++                            | GAMEINFOFLAG_BUG_DDRACE_GHOST
++                            | GAMEINFOFLAG_BUG_DDRACE_INPUT
++                            | GAMEINFOFLAG_PREDICT_DDRACE_TILES
++                            | GAMEINFOFLAG_PREDICT_VANILLA
++                            | GAMEINFOFLAG_ENTITIES_DDNET
++                            | GAMEINFOFLAG_ENTITIES_DDRACE
++                            | GAMEINFOFLAG_ENTITIES_RACE,
++                        version: GAMEINFO_CURVERSION,
++                        flags2: GAMEINFOFLAG2_HUD_HEALTH_ARMOR | GAMEINFOFLAG2_HUD_AMMO,
++                    }
++                } else {
++                    GameInfoEx {
++                        flags: GAMEINFOFLAG_TIMESCORE
++                            | GAMEINFOFLAG_GAMETYPE_RACE
++                            | GAMEINFOFLAG_GAMETYPE_DDRACE
++                            | GAMEINFOFLAG_GAMETYPE_DDNET
++                            | GAMEINFOFLAG_UNLIMITED_AMMO
++                            | GAMEINFOFLAG_RACE_RECORD_MESSAGE
++                            | GAMEINFOFLAG_ALLOW_EYE_WHEEL
++                            | GAMEINFOFLAG_ALLOW_HOOK_COLL
++                            | GAMEINFOFLAG_ALLOW_ZOOM
++                            | GAMEINFOFLAG_BUG_DDRACE_GHOST
++                            | GAMEINFOFLAG_BUG_DDRACE_INPUT
++                            | GAMEINFOFLAG_PREDICT_DDRACE
++                            | GAMEINFOFLAG_PREDICT_DDRACE_TILES
++                            | GAMEINFOFLAG_ENTITIES_DDNET
++                            | GAMEINFOFLAG_ENTITIES_DDRACE
++                            | GAMEINFOFLAG_ENTITIES_RACE
++                            | GAMEINFOFLAG_RACE,
++                        version: GAMEINFO_CURVERSION,
++                        flags2: GAMEINFOFLAG2_HUD_DDRACE,
++                    }
+                 }
+             };
+             builder
+                 .add_item(snap_obj::GAME_INFO_EX.into(), 0, game_info_ex.encode())
+                 .unwrap();
+ 
+-            let snap = builder.finish();
++            finished.clear();
++
++            // Last, because a full snapshot can do without them
++            for (id, star) in stars.iter().enumerate() {
++                if builder.add_item(snap_obj::DAMAGE_IND.into(), id.assert_u16(), star.encode()).is_err() {
++                    break;
++                }
++            }
++            for (id, &(sound_id, pos)) in sounds.iter().enumerate() {
++                let sound = snap_obj::SoundWorld {
++                    common: snap_obj::Common {
++                        x: pos.x.round() as i32,
++                        y: pos.y.round() as i32,
++                    },
++                    sound_id,
++                };
++                if builder.add_item(snap_obj::SOUND_WORLD.into(), id.assert_u16(), sound.encode()).is_err() {
++                    break;
++                }
++            }
+ 
+-            encoded.clear();
+-            match (&last_snap, last_full_snap_tick) {
+-                (&Some(ref l), Some(t)) if tick - t <= 5 * TICKS_PER_SECOND => {
+-                    demo.write_tick(false, tick)
++            if !builder.wanted {
++                pending.clear();
++                continue;
++            }
++            let snap = builder.builder.finish();
++            let mut in_range = start_tick.map_or(true, |st| tick >= st)
++                && end_tick.map_or(true, |et| tick <= et);
++            if in_range {
++                if let Some(cid) = waiting_for {
++                    if joined.contains_key(cid.assert_usize()) || th.player_pos(cid).is_some() {
++                        waiting_for = None;
++                    } else {
++                        in_range = false;
++                    }
++                }
++            }
++
++            if in_range {
++                encoded.clear();
++                match (&last_snap, last_full_snap_tick) {
++                    (&Some(ref l), Some(t)) if tick - t <= 5 * TICKS_PER_SECOND => {
++                        demo.write_tick(false, tick)
++                            .map_err(|err| err.to_string())?;
++                        delta.create(l, &snap);
++                        demo.write_snapshot_delta(with_packer(&mut encoded, |p| {
++                            delta.write(snap_obj::obj_size, p).unwrap()
++                        }))
++                        .map_err(|err| err.to_string())?;
++                    }
++                    _ => {
++                        demo.write_tick(true, tick).map_err(|err| err.to_string())?;
++                        demo.write_snapshot(with_packer(&mut encoded, |p| {
++                            snap.write(&mut snap_buffer, p).unwrap()
++                        }))
+                         .map_err(|err| err.to_string())?;
+-                    delta.create(l, &snap);
+-                    demo.write_snapshot_delta(with_packer(&mut encoded, |p| {
+-                        delta.write(snap_obj::obj_size, p).unwrap()
+-                    }))
+-                    .map_err(|err| err.to_string())?;
++                        last_full_snap_tick = Some(tick);
++                    }
++                }
++                // Repeated with every full snapshot so that seeking works
++                if teams_changed || last_full_snap_tick == Some(tick) {
++                    demo.write_message(&teams_state_msg(&teams)).map_err(|err| err.to_string())?;
++                    teams_changed = false;
+                 }
+-                _ => {
+-                    demo.write_tick(true, tick).map_err(|err| err.to_string())?;
+-                    demo.write_snapshot(with_packer(&mut encoded, |p| {
+-                        snap.write(&mut snap_buffer, p).unwrap()
+-                    }))
+-                    .map_err(|err| err.to_string())?;
+-                    last_full_snap_tick = Some(tick);
++                if first_written.is_none() {
++                    demo.write_message(&tune_params_msg(&tuning.all)).map_err(|err| err.to_string())?;
++                }
++                first_written.get_or_insert(tick);
++                last_written = tick;
++                for m in pending.iter().filter(|m| alone.is_none() || !is_text(m)) {
++                    demo.write_message(m).map_err(|err| err.to_string())?;
+                 }
+             }
++            pending.clear();
+             if let Some(l) = last_snap {
+-                builder = l.recycle();
++                builder.builder = l.recycle_after(&snap);
+             } else {
+-                builder = snap::Builder::new();
++                builder.builder = snap::Builder::new();
+             }
+             last_snap = Some(snap);
+         }
++        if let Some(et) = end_tick {
++            if last_tick > et {
++                break;
++            }
++        }
++    }
++    if let Some(cid) = waiting_for {
++        return Err(format!("player with client ID {} not found in the requested range", cid));
++    }
++    // Flushes the file
++    drop(demo);
++    if let Some(first) = first_written {
++        write_length_and_date(out, first, last_written, header_start_time.as_deref())?;
++    }
++    if std::env::var_os("TH2DEMO_STATS").is_some() {
++        eprintln!("runs: finished={} start_line_exact={}", scan.runs.len(), stat_starts_exact);
++        eprintln!(
++            "stats: ticks={} map_collision={} grenades={} guns={} shotguns={} lasers={} explosions={} hook_ticks={} player_hooks={}",
++            stat_ticks,
++            map_collision.is_some(),
++            stat_grenades,
++            stat_guns,
++            stat_shotguns,
++            stat_lasers,
++            stat_explosions,
++            stat_hook_ticks,
++            stat_player_hooks
++        );
+     }
+     Ok(())
+ }
+@@ -359,13 +2540,59 @@ fn main() {
+     libtw2_logger::init();
+ 
+     let matches = App::new("Teehistorian to demo converter")
+-        .about("Converts teehistorian data to a demo file.")
++        .about("Converts teehistorian data to a demo file with reconstructed weapons, hooks, grenades, and lasers.")
+         .arg(
+             Arg::with_name("TEEHISTORIAN")
+                 .help("Sets the input teehistorian file")
+                 .required(true),
+         )
+         .arg(Arg::with_name("DEMO").help("Sets the output demo file"))
++        .arg(
++            Arg::with_name("maps")
++                .long("maps")
++                .takes_value(true)
++                .help("Optional directory containing .map files for accurate hook & grenade collisions"),
++        )
++        .arg(
++            Arg::with_name("start-tick")
++                .long("start-tick")
++                .takes_value(true)
++                .help("Optional first tick to write into the output demo"),
++        )
++        .arg(
++            Arg::with_name("end-tick")
++                .long("end-tick")
++                .takes_value(true)
++                .help("Optional last tick to write into the output demo"),
++        )
++        .arg(
++            Arg::with_name("follow-cid")
++                .long("follow-cid")
++                .takes_value(true)
++                .help("Client ID the demo camera should follow"),
++        )
++        .arg(
++            Arg::with_name("follow-tick")
++                .long("follow-tick")
++                .takes_value(true)
++                .help("Tick at which the followed player has the client ID (client IDs get reused)"),
++        )
++        .arg(
++            Arg::with_name("from-respawn")
++                .long("from-respawn")
++                .help("Start at the respawn before the run finished in the follow tick, if that's after the start tick"),
++        )
++        .arg(
++            Arg::with_name("alone")
++                .long("alone")
++                .help("Only write the followed player, without the others and without chat"),
++        )
++        .arg(
++            Arg::with_name("times")
++                .long("times")
++                .takes_value(true)
++                .help("File with exact race times, one per line: finish tick, client ID, milliseconds"),
++        )
+         .get_matches();
+ 
+     let mut buffer;
+@@ -379,7 +2606,42 @@ fn main() {
+         }
+     };
+ 
+-    match process(in_, out) {
++    let maps_dir = matches.value_of_os("maps").map(Path::new).or_else(|| {
++        let p = Path::new("maps");
++        if p.is_dir() {
++            Some(p)
++        } else {
++            None
++        }
++    });
++
++    let start_tick = matches
++        .value_of("start-tick")
++        .and_then(|s| s.parse::<i32>().ok());
++    let end_tick = matches
++        .value_of("end-tick")
++        .and_then(|s| s.parse::<i32>().ok());
++
++    let follow = matches
++        .value_of("follow-cid")
++        .and_then(|s| s.parse::<i32>().ok());
++
++    let follow_tick = matches
++        .value_of("follow-tick")
++        .and_then(|s| s.parse::<i32>().ok());
++
++    let times: HashMap<(i32, i32), i32> = matches
++        .value_of_os("times")
++        .and_then(|path| std::fs::read_to_string(path).ok())
++        .unwrap_or_default()
++        .lines()
++        .filter_map(|line| {
++            let mut numbers = line.split(' ').map(|n| n.parse::<i32>().ok());
++            Some(((numbers.next()??, numbers.next()??), numbers.next()??))
++        })
++        .collect();
++
++    match process(in_, out, maps_dir, start_tick, end_tick, follow, follow_tick, matches.is_present("from-respawn"), matches.is_present("alone"), &times) {
+         Ok(()) => {}
+         Err(err) => {
+             println!("{}: {:?}", in_.display(), err);
+diff --git a/tools/src/bin/teehistorian_finishes.rs b/tools/src/bin/teehistorian_finishes.rs
+new file mode 100644
+index 0000000..95e9522
+--- /dev/null
++++ b/tools/src/bin/teehistorian_finishes.rs
+@@ -0,0 +1,48 @@
++//! Lists the finished races of a teehistorian file, one per line:
++//!
++//!     finish tick <tab> client ID <tab> race ticks <tab> player name
++//!
++//! Files that are still being written are read up to their end.
++
++use libtw2_teehistorian::Buffer;
++use libtw2_teehistorian::Item;
++use libtw2_teehistorian::Reader;
++use std::collections::HashMap;
++use std::env;
++use std::path::Path;
++use std::process;
++
++fn main() {
++    let path = match env::args_os().nth(1) {
++        Some(path) => path,
++        None => {
++            eprintln!("USAGE: teehistorian_finishes <TEEHISTORIAN>");
++            process::exit(1);
++        }
++    };
++    let mut buffer = Buffer::new();
++    let mut reader = match Reader::open(Path::new(&path), &mut buffer) {
++        Ok((_, reader)) => reader,
++        Err(err) => {
++            eprintln!("{:?}", err);
++            process::exit(1);
++        }
++    };
++    let mut names: HashMap<i32, String> = HashMap::new();
++    let mut tick = 0;
++    while let Ok(Some(item)) = reader.read(&mut buffer) {
++        match item {
++            Item::TickStart(t) => tick = t,
++            Item::PlayerName(p) => {
++                names.insert(p.cid, String::from_utf8_lossy(p.name).replace(|c: char| c.is_control(), " "));
++            }
++            Item::Drop(d) => {
++                names.remove(&d.cid);
++            }
++            Item::PlayerFinish(f) => {
++                println!("{}\t{}\t{}\t{}", tick, f.cid, f.time_ticks, names.get(&f.cid).map_or("", |n| n));
++            }
++            _ => {}
++        }
++    }
++}

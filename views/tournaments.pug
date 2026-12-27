@@ -1,160 +1,56 @@
 extends layout
 
 block content
-  main
-    section.section
-      .container
-        .content.has-text-centered
-          img(src=`/static/img/tournament.png` alt="tournament")
-          hr
-          .columns.is-centered
-            .column.nocontent
-              .box.has-text-centered
-                p.title.mb-0 COMING SOON
-                a(href="https://discord.gg/gbgEs7m6kK")
-                  img(src=`/static/img/discord-icon-logo.png` alt="Discord" style="position: absolute; right: 20px; top: 50%; transform: translateY(-50%); max-height: 48px")
-                p.subtitle.mt-0 Join our Discord for the next announcement!
-          .columns.is-centered
-            .column.is-half
-              .box.tournament-card
-                .tournament-header.has-text-centered
-                  h1.title.is-size-3.mb-4 Catch the Netherman Tournament
-                  .tournament-meta
-                    p.subtitle.author-date
-                      span.icon.has-text-warning
-                        i.fas.fa-calendar
-                      span 2024-02-04
-                    p.subtitle.author-date
-                      span.icon.has-text-info
-                        i.fas.fa-user
-                      span hosted by Derp
-                    p.subtitle.author-date
-                      span.icon.has-text-success
-                        i.fas.fa-coins
-                      span Prize Pool: 50€
-                .tournament-map.has-text-centered
-                  a.map-link(href=`/static/img/tournamentmaps/CatchtheNetherman-1-run_venice.png` data-lightbox="tournament-maps")
-                    img.tournament-map-image(src=`/static/img/tournamentmaps/CatchtheNetherman-1-run_venice.png`)
-                  p.subtitle.map-info
-                    span.icon.has-text-info
-                      i.fas.fa-map
-                    strong run_venice by Assa
-                .tournament-results
-                  .medal-row
-                    .medal-info
-                      img.medal-icon(src=`/static/img/medals/gold.png`)
-                      strong.player-name Push
-                    span.prize-amount 35€
-                  .medal-row
-                    .medal-info
-                      img.medal-icon(src=`/static/img/medals/silver.png`)
-                      strong.player-name Fudgyking
-                    span.prize-amount 15€
-                  .medal-row
-                    .medal-info
-                      img.medal-icon(src=`/static/img/medals/bronze.png`)
-                      strong.player-name Saix
-                    span.prize-amount 5€
-                .tournament-details
-                  h3.subtitle.has-text-centered.mb-3
-                    span.icon.has-text-warning
-                      i.fas.fa-info-circle
-                    span Tournament Details:
-                  .details-container
-                    p.details-text For every record stolen from nether you win 5€. In addition, Assa provided 20€ for the map run_venice.
-          .columns
-            .column
-              .box.tournament-card
-                .tournament-header.has-text-centered
-                  h1.title.is-size-3.mb-4 Short Race Tournament
-                  .tournament-meta
-                    p.subtitle.author-date
-                      span.icon.has-text-warning
-                        i.fas.fa-calendar
-                      span 2021-01-23
-                    p.subtitle.author-date
-                      span.icon.has-text-info
-                        i.fas.fa-user
-                      span hosted by Smash
-                    p.subtitle.author-date
-                      span.icon.has-text-success
-                        i.fas.fa-coins
-                      span Prize Pool: 80€
-                .tournament-map.has-text-centered
-                  a.map-link(href=`/static/img/tournamentmaps/SRT-1-run_4Smash.png` data-lightbox="tournament-maps")
-                    img.tournament-map-image(src=`/static/img/tournamentmaps/SRT-1-run_4Smash.png`)
-                  p.subtitle.map-info
-                    span.icon.has-text-info
-                      i.fas.fa-map
-                    strong run_4Smash by GELO
-                .tournament-results
-                  .medal-row
-                    .medal-info
-                      img.medal-icon(src=`/static/img/medals/gold.png`)
-                      strong.player-name Saix
-                    span.prize-amount 40€
-                  .medal-row
-                    .medal-info
-                      img.medal-icon(src=`/static/img/medals/silver.png`)
-                      strong.player-name Fudgyking
-                    span.prize-amount 25€
-                  .medal-row
-                    .medal-info
-                      img.medal-icon(src=`/static/img/medals/bronze.png`)
-                      strong.player-name Fabian
-                    span.prize-amount 15€
-                .tournament-details
-                  h3.subtitle.has-text-centered.mb-3
-                    span.icon.has-text-warning
-                      i.fas.fa-info-circle
-                    span Tournament Details:
-                  .details-container
-                    p.details-text In a time-based format, the winner goes to whoever is in first place at the end of the 30 minutes!
-            .column
-              .box.tournament-card
-                .tournament-header.has-text-centered
-                  h1.title.is-size-3.mb-4 TeeSmash Tournament
-                  .tournament-meta
-                    p.subtitle.author-date
-                      span.icon.has-text-warning
-                        i.fas.fa-calendar
-                      span 2016-07-17
-                    p.subtitle.author-date
-                      span.icon.has-text-info
-                        i.fas.fa-user
-                      span hosted by Ryozuki
-                    p.subtitle.author-date
-                      span.icon.has-text-success
-                        i.fas.fa-coins
-                      span Prize Pool: -
-                .tournament-map.has-text-centered
-                  a.map-link(href=`/static/img/tournamentmaps/TeeSmash-1-ts1.png` data-lightbox="tournament-maps")
-                    img.tournament-map-image(src=`/static/img/tournamentmaps/TeeSmash-1-ts1.png`)
-                  p.subtitle.map-info
-                    span.icon.has-text-info
-                      i.fas.fa-map
-                    strong ts1 by heinrich5991
-                .tournament-results
-                  .medal-row
-                    .medal-info
-                      img.medal-icon(src=`/static/img/medals/gold.png`)
-                      strong.player-name Beast
-                    span.prize-amount -
-                  .medal-row
-                    .medal-info
-                      img.medal-icon(src=`/static/img/medals/silver.png`)
-                      strong.player-name RayB.
-                    span.prize-amount -      
-                  .medal-row
-                    .medal-info
-                      img.medal-icon(src=`/static/img/medals/bronze.png`)
-                      strong.player-name timakro
-                    span.prize-amount -
-                .tournament-details
-                  h3.subtitle.has-text-centered.mb-3
-                    span.icon.has-text-grey
-                      i.fas.fa-users
-                    span Participants:
-                  .details-container
-                    p.details-text ChillerDragon, Ryozuki, Tezcan, RedFight, timakro, Kladdy, gdin, FireRed, RayB., Beast, fikmesån, tèíñi94®0cK
-  
+  -
+    var tournaments = [
+      {
+        name: "Catch the Netherman Tournament", date: "2024-02-04", host: "Derp", pool: "50€",
+        image: "CatchtheNetherman-1-run_venice.png", map: "run_venice", mapper: "Assa",
+        results: [["Push", "35€"], ["Fudgyking", "15€"], ["Saix", "5€"]],
+        details: "For every record stolen from nether you win 5€. In addition, Assa provided 20€ for the map run_venice.",
+      },
+      {
+        name: "Short Race Tournament", date: "2021-01-23", host: "Smash", pool: "80€",
+        image: "SRT-1-run_4Smash.png", map: "run_4Smash", mapper: "GELO",
+        results: [["Saix", "40€"], ["Fudgyking", "25€"], ["Fabian", "15€"]],
+        details: "In a time-based format, the winner goes to whoever is in first place at the end of the 30 minutes!",
+      },
+      {
+        name: "TeeSmash Tournament", date: "2016-07-17", host: "Ryozuki",
+        image: "TeeSmash-1-ts1.png", map: "ts1", mapper: "heinrich5991",
+        results: [["Beast"], ["RayB."], ["timakro"]],
+        details: "Participants: ChillerDragon, Ryozuki, Tezcan, RedFight, timakro, Kladdy, gdin, FireRed, RayB., Beast, fikmesån, tèíñi94®0cK",
+      },
+    ]
+  h1.tournament-logo
+    img(src="/static/img/tournament.png", alt="Unique tournaments", width=1515, height=554)
+  .card.notice
+    div
+      p: strong The next tournament is coming soon
+      p.muted We announce it on our Discord first.
+    a.btn(href="https://discord.gg/gbgEs7m6kK") Join our Discord
+  section.section-lg
+    .section-head
+      h2 Past tournaments
+    each t in tournaments
+      article.card.tournament
+        figure
+          a.shot(href=`/static/img/tournamentmaps/${t.image}`, data-zoom)
+            img(src=`/static/img/tournamentmaps/${t.image}`, alt=`Overview of the map ${t.map}`, loading="lazy", width=1920, height=1080)
+          figcaption.meta #{t.map} by #{t.mapper}
+        .stack
+          div
+            h3(style="font-size: 1.1875rem")= t.name
+            p.meta.meta-row
+              time(datetime=t.date)= t.date
+              span Hosted by #{t.host}
+              if t.pool
+                span Prize pool #{t.pool}
+          table
+            tbody
+              each result, i in t.results
+                tr
+                  td.pos= i + 1
+                  td= result[0]
+                  td.num= result[1]
+          p.meta= t.details

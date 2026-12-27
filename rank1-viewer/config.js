@@ -1,0 +1,25 @@
+// Settings, from the .env file of the website
+const path = require("path");
+require("dotenv").config({ path: path.join(__dirname, "../.env"), quiet: true });
+
+const data = path.resolve(__dirname, process.env.RANK1_DATA || "data");
+
+module.exports = {
+    // Folder or http(s) address that has the recordings as <GameId>.teehistorian
+    recordings: process.env.RANK1_RECORDINGS,
+    token: process.env.RANK1_RECORDINGS_TOKEN,
+    maps: process.env.MAPS_LOCATION && path.resolve(__dirname, "..", process.env.MAPS_LOCATION, "maps"),
+    // "data" folder of DDNet, for skins and map graphics
+    gameData: process.env.RANK1_GAME_DATA && path.resolve(__dirname, process.env.RANK1_GAME_DATA),
+    // How old a record has to be before the website shows its run
+    delayDays: Number(process.env.RANK1_DELAY_DAYS || 7),
+    // How long the recordings of beaten or deleted records are kept
+    keepDays: Number(process.env.RANK1_KEEP_DAYS || 30),
+    cursor: process.env.RANK1_CURSOR === "true",
+    keys: process.env.RANK1_KEYS === "true",
+    state: path.join(data, "state.json"),
+    lock: path.join(data, "lock"),
+    archive: path.join(data, "archive"), // private, has the /timeout codes of players
+    runs: path.join(data, "runs"), // public, only the run itself
+    temp: path.join(data, "temp"),
+};
