@@ -9,6 +9,8 @@ module.exports = {
     recordings: process.env.RANK1_RECORDINGS,
     token: process.env.RANK1_RECORDINGS_TOKEN,
     maps: process.env.MAPS_LOCATION && path.resolve(__dirname, "..", process.env.MAPS_LOCATION, "maps"),
+    // Demos of players, for records without a recording
+    demos: process.env.RANK1_DEMOS ? path.resolve(__dirname, process.env.RANK1_DEMOS) : path.join(data, "demos"),
     // "data" folder of DDNet, for skins and map graphics
     gameData: process.env.RANK1_GAME_DATA && path.resolve(__dirname, process.env.RANK1_GAME_DATA),
     // How old a record has to be before the website shows its run

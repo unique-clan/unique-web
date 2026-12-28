@@ -11,6 +11,7 @@ const { promisify } = require("util");
 const { pipeline } = require("stream/promises");
 const run = promisify(require("child_process").execFile);
 const config = require("./config");
+const demos = require("./demos");
 const recordings = require("./recordings");
 const sql = require("../app/sql");
 
@@ -140,15 +141,16 @@ async function build(record, file, temp, due) {
     return { ...entry, cid: finish.cid, start, finish: finish.tick, sameMap: played, cursor: config.cursor, keys: config.keys, built: Date.now() };
 }
 
+const sameSettings = (current) => ["cursor", "keys"].every((name) => Boolean(current?.[name]) === config[name]);
+
 /** Makes sure that the recording of this record is kept, and that the viewer shows it once it's old enough. Returns whether that worked. */
 async function update(record, rebuild) {
     const { Map: map, GameId: gameId } = record;
     const current = state.maps[map];
     const kept = state.archive[gameId];
     const due = Date.now() - record.At * 1000 >= config.delayDays * DAY;
-    const same = current?.key === keyOf(record);
-    const sameSettings = ["cursor", "keys"].every((name) => Boolean(current?.[name]) === config[name]);
-    const upToDate = same && !current.waiting && sameSettings && fs.existsSync(runFile(current.key));
+    const same = current?.key === keyOf(record) && !current.demo;
+    const upToDate = same && !current.waiting && sameSettings(current) && fs.existsSync(runFile(current.key));
     const ready = same && (due ? !rebuild && upToDate : Boolean(current.waiting));
     const young = Date.now() - record.At * 1000 < 2 * DAY;
     // A recording goes on after the record, so look for a longer one for some time
@@ -188,14 +190,86 @@ async function update(record, rebuild) {
     }
 }
 
+/** Shows a record from one of the demos of its map. Returns whether that worked. */
+async function updateFromDemo(record, list, rebuild) {
+    if (Date.now() - record.At * 1000 < config.delayDays * DAY) return false;
+    const key = keyOf(record);
+    const current = state.maps[record.Map];
+    const upToDate = current?.key === key && current.demo && sameSettings(current) && fs.existsSync(runFile(key));
+    if (!rebuild && upToDate && list.some((demo) => demo.name === current.demo && demo.tag === current.demoTag)) return true;
+
+    const temp = fs.mkdtempSync(path.join(config.temp, "demo-"));
+    try {
+        for (const demo of list) {
+            const known = state.demos[demo.name];
+            if (rebuild || known?.tag !== demo.tag) {
+                state.demos[demo.name] = { tag: demo.tag };
+                try {
+                    state.demos[demo.name].finishes = await demos.finishes(demo, temp);
+                } catch (err) {
+                    state.demos[demo.name].problem = `can't be read: ${err.message}`;
+                }
+            }
+            const entry = state.demos[demo.name];
+            const finish = entry.finishes && demos.find(entry.finishes, record);
+            if (!finish) continue;
+            try {
+                const { bin, start, sameMap } = await demos.build(demo, finish, record, temp, BEFORE, AFTER);
+                fs.writeFileSync(runFile(key), await promisify(zlib.gzip)(removeInput(bin), { level: 9 }));
+                delete entry.problem;
+                state.maps[record.Map] = {
+                    key, name: record.Name, time: record.Time, gameId: record.GameId, demo: demo.name, demoTag: demo.tag,
+                    cid: finish.cid, start, finish: finish.tick, sameMap, cursor: config.cursor, keys: config.keys, built: Date.now(),
+                };
+                console.log(`${record.Map}: ${record.Name} ${sql.formatTime(record.Time)}, from ${demo.name}`);
+                return true;
+            } catch (err) {
+                entry.problem = err.message;
+            }
+        }
+        return false;
+    } finally {
+        fs.rmSync(temp, { recursive: true, force: true });
+    }
+}
+
+/** Says once why a demo isn't shown. */
+function reportDemos(all, records) {
+    const names = new Set();
+    for (const demo of [...all.values()].flat()) {
+        names.add(demo.name);
+        const entry = (state.demos[demo.name] ??= { tag: demo.tag });
+        const map = records.has(demo.map) ? demo.map : [...records.keys()].find((name) => name.toLowerCase() === demo.map.toLowerCase());
+        const shown = state.maps[map];
+        const best = records.get(map)?.[0];
+        let status = "not rank 1";
+        if (shown?.demo === demo.name) status = "shown";
+        else if (!demo.map) status = "not a demo";
+        else if (!best) status = `the map ${demo.map} has no records`;
+        else if (entry.problem) status = entry.problem;
+        else if (!shown?.demo && Date.now() - best.At * 1000 < config.delayDays * DAY) status = `rank 1 of ${map} is too new to be shown`;
+        else if (shown && !shown.demo) status = `${map} already has a recording of the server`;
+        else if (shown) status = `${map} is already shown from ${shown.demo}`;
+        else if (entry.finishes) {
+            const own = entry.finishes.map((f) => `${f.name} ${sql.formatTime(f.time)}`);
+            status = `rank 1 of ${map} is ${best.Name} ${sql.formatTime(best.Time)}, the demo has ${own.slice(-3).join(", ") || "no finish"}`;
+        }
+        if (status !== entry.status && status !== "shown") console.log(`${demo.name}: not used, ${status}`);
+        entry.status = status;
+    }
+    for (const name of Object.keys(state.demos)) if (!names.has(name)) delete state.demos[name];
+}
+
 async function main() {
     for (const name of ["recordings", "maps"]) {
         if (!config[name]) throw new Error(`${name === "maps" ? "MAPS_LOCATION" : "RANK1_RECORDINGS"} is missing in .env`);
     }
     const rebuild = process.argv.includes("--rebuild");
     fs.rmSync(config.temp, { recursive: true, force: true });
-    for (const dir of [config.archive, config.runs, config.temp]) fs.mkdirSync(dir, { recursive: true });
+    for (const dir of [config.archive, config.runs, config.temp, config.demos]) fs.mkdirSync(dir, { recursive: true });
     state = fs.existsSync(config.state) ? JSON.parse(fs.readFileSync(config.state, "utf8")) : { maps: {}, archive: {}, missing: {} };
+    state.demos ??= {};
+    const allDemos = demos.list();
 
     const connection = await sql.newMysqlConn();
     const [rows] = await connection.query(recordsQuery).finally(() => connection.end());
@@ -204,7 +278,7 @@ async function main() {
     const records = new Map();
     for (const row of rows) {
         if (!records.has(row.Map)) records.set(row.Map, []);
-        if (/^[0-9a-f-]{36}$/.test(row.GameId)) records.get(row.Map).push(row);
+        records.get(row.Map).push(row);
     }
 
     let failed = 0;
@@ -216,13 +290,17 @@ async function main() {
                 let shown = false;
                 for (const record of candidates) {
                     try {
-                        shown = await update(record, rebuild);
+                        shown = /^[0-9a-f-]{36}$/.test(record.GameId) && (await update(record, rebuild));
                     } catch (err) {
                         failed++;
                         if (!state.archive[record.GameId]) state.missing[record.GameId] = Date.now() + DAY / 24;
                         // Keep what's there if it's this record
-                        shown = state.maps[map]?.key === keyOf(record);
+                        shown = state.maps[map]?.key === keyOf(record) && !state.maps[map].demo;
                         console.error(`${map}: ${err.message}`);
+                    }
+                    if (!shown) {
+                        const list = (allDemos.get(map.toLowerCase()) || []).sort((a, b) => (b.map === map) - (a.map === map));
+                        shown = await updateFromDemo(record, list, rebuild);
                     }
                     if (shown) break;
                 }
@@ -234,6 +312,7 @@ async function main() {
 
     // Beaten and deleted records are kept for a while, a deleted one can make them rank 1 again
     for (const map of Object.keys(state.maps)) if (!records.has(map)) delete state.maps[map];
+    reportDemos(allDemos, records);
     const used = new Set(Object.values(state.maps).map((m) => m.gameId));
     for (const [gameId, kept] of Object.entries(state.archive)) {
         if (used.has(gameId)) delete kept.unusedSince;

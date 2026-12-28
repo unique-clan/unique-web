@@ -72,24 +72,30 @@ index e93e904..e514641 100644
  libtw2-net = { path = "../net/" }
 diff --git a/tools/src/bin/demo_preview.rs b/tools/src/bin/demo_preview.rs
 new file mode 100644
-index 0000000..678157e
+index 0000000..fb2b4cd
 --- /dev/null
 +++ b/tools/src/bin/demo_preview.rs
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,584 @@
 +//! Turns a demo into a compact form that the browser preview can draw directly.
 +//!
 +//! Output: `u32` length of the JSON part, the JSON (padded to four bytes with
 +//! spaces), then the characters as little-endian `i32` rows, see `FIELDS`.
++//!
++//! Demos recorded by a client need the map as well. Servers send them only every
++//! other tick, and leave out players for as long as they move as expected.
 +
 +use libtw2_demo::ddnet::Chunk;
 +use libtw2_demo::ddnet::DemoReader;
 +use libtw2_gamenet_ddnet::enums::Sound;
 +use libtw2_gamenet_ddnet::msg::Game;
++use libtw2_gamenet_ddnet::snap_obj::CharacterCore;
 +use libtw2_gamenet_ddnet::snap_obj::SnapObj;
 +use libtw2_gamenet_ddnet::snap_obj::GAMEINFOFLAG2_HUD_HEALTH_ARMOR;
 +use libtw2_gamenet_ddnet::snap_obj::GAMESTATEFLAG_RACETIME;
 +use libtw2_gamenet_ddnet::Protocol;
++use libtw2_map::Reader as MapReader;
 +use libtw2_warn as warn;
++use libtw2_world::vec2;
 +use serde_json::json;
 +use serde_json::Value;
 +use std::collections::HashMap;
@@ -103,6 +109,247 @@ index 0000000..678157e
 +
 +/// x, y, vel_x, vel_y, packed state, hooked player, hook_x, hook_y, attack tick, aim x, aim y
 +const FIELDS: usize = 11;
++
++/// How long a client works out the movement of a player on its own
++const MAX_EVOLVE: i32 = 3 * 50;
++/// How many ticks without a snapshot are filled in
++const MAX_GAP: i32 = 51;
++
++const SIZE: f32 = 28.0;
++const TILE_SOLID: u8 = 1;
++const TILE_NOHOOK: u8 = 3;
++const TILE_THROUGH_CUT: u8 = 5;
++const TILE_THROUGH: u8 = 6;
++const TILE_THROUGH_ALL: u8 = 66;
++const TILE_THROUGH_DIR: u8 = 67;
++const HOOK_RETRACTED: i32 = -1;
++const HOOK_IDLE: i32 = 0;
++const HOOK_RETRACT_START: i32 = 1;
++const HOOK_RETRACT_END: i32 = 3;
++const HOOK_FLYING: i32 = 4;
++const HOOK_GRABBED: i32 = 5;
++
++struct Map {
++    width: i32,
++    height: i32,
++    /// Index and flags of the tiles
++    game: Vec<(u8, u8)>,
++    front: Vec<(u8, u8)>,
++}
++
++impl Map {
++    fn load(path: &str) -> Result<Map, Box<dyn Error>> {
++        let mut reader = MapReader::open(path).map_err(|e| format!("The map can't be read: {:?}", e))?;
++        let layers = reader.game_layers().map_err(|e| format!("The map can't be read: {:?}", e))?;
++        let game = reader.layer_tiles(layers.game()).map_err(|e| format!("The map can't be read: {:?}", e))?;
++        let front = layers.front().and_then(|f| reader.layer_tiles(f).ok()).filter(|f| f.dim() == game.dim());
++        let (height, width) = game.dim();
++        Ok(Map {
++            width: width as i32,
++            height: height as i32,
++            game: game.iter().map(|t| (t.index, t.flags)).collect(),
++            front: front.map_or(vec![(0, 0); width * height], |f| f.iter().map(|t| (t.index, t.flags)).collect()),
++        })
++    }
++
++    fn index(&self, x: i32, y: i32) -> usize {
++        ((y / 32).max(0).min(self.height - 1) * self.width + (x / 32).max(0).min(self.width - 1)) as usize
++    }
++
++    fn solid(&self, x: f32, y: f32) -> bool {
++        let at = self.index(x.round() as i32, y.round() as i32);
++        [self.game[at].0, self.front[at].0].iter().any(|&t| t == TILE_SOLID || t == TILE_NOHOOK)
++    }
++
++    fn solid_box(&self, x: f32, y: f32) -> bool {
++        let r = SIZE / 2.0;
++        self.solid(x - r, y - r) || self.solid(x + r, y - r) || self.solid(x - r, y + r) || self.solid(x + r, y + r)
++    }
++
++    /// Where a hook hits something, and whether it stays there
++    fn hook_hit(&self, p0: vec2, p1: vec2) -> Option<(vec2, bool)> {
++        // Whether a tile for one direction points the same way as the hook, or against it
++        let turned = |flags: u8, back: bool| {
++            let (from, to) = if back { (p1, p0) } else { (p0, p1) };
++            match flags & (1 | 2 | 8) {
++                0 => from.y > to.y,
++                8 => from.x < to.x,
++                3 => from.y < to.y,
++                11 => from.x > to.x,
++                _ => false,
++            }
++        };
++        let (dx, dy) = (p0.x - p1.x, p0.y - p1.y);
++        let behind = if dx.abs() > dy.abs() {
++            (if dx < 0.0 { -32 } else { 32 }, 0)
++        } else {
++            (0, if dy < 0.0 { -32 } else { 32 })
++        };
++        let end = (vec2::distance(p0, p1) + 1.0) as i32;
++        for i in 0..=end {
++            let pos = vec2::mix(p0, p1, i as f32 / end as f32);
++            let (x, y) = (pos.x.round() as i32, pos.y.round() as i32);
++            let at = self.index(x, y);
++            let ((tile, flags), (over, over_flags)) = (self.game[at], self.front[at]);
++            if let Some(&t) = [tile, over].iter().find(|&&t| t == TILE_SOLID || t == TILE_NOHOOK) {
++                let next = self.index(x + behind.0, y + behind.1);
++                let through = over == TILE_THROUGH_ALL
++                    || over == TILE_THROUGH_CUT
++                    || (over == TILE_THROUGH_DIR && turned(over_flags, false))
++                    || self.game[next].0 == TILE_THROUGH
++                    || self.front[next].0 == TILE_THROUGH;
++                if !through {
++                    return Some((pos, t == TILE_SOLID));
++                }
++            } else if tile == TILE_THROUGH_ALL
++                || over == TILE_THROUGH_ALL
++                || (tile == TILE_THROUGH_DIR && turned(flags, true))
++                || (over == TILE_THROUGH_DIR && turned(over_flags, true))
++            {
++                return Some((pos, false));
++            }
++        }
++        None
++    }
++}
++
++/// `vel` changed by `by`, but not to more than `max`
++fn accelerate(vel: f32, by: f32, max: f32) -> f32 {
++    if by < 0.0 {
++        if vel < -max { vel } else { (vel + by).max(-max) }
++    } else if vel > max {
++        vel
++    } else {
++        (vel + by).min(max)
++    }
++}
++
++/// Moves a player by one tick without any input, exactly as the client does
++fn evolve(c: &mut CharacterCore, map: &Map) {
++    let round = |v: f32| v.round() as i32;
++    let mut pos = vec2::new(c.x as f32, c.y as f32);
++    let mut vel = vec2::new(c.vel_x as f32 / 256.0, c.vel_y as f32 / 256.0);
++    let mut hook = vec2::new(c.hook_x as f32, c.hook_y as f32);
++    let foot = pos.y + SIZE / 2.0 + 5.0;
++    let grounded = map.solid(pos.x + SIZE / 2.0, foot) || map.solid(pos.x - SIZE / 2.0, foot);
++    vel.y += 0.5;
++    if grounded {
++        c.jumped &= !2;
++    }
++    let (speed, accel, friction) = if grounded { (10.0, 2.0, 0.5) } else { (5.0, 1.5, 0.95) };
++    match c.direction {
++        0 => vel.x *= friction,
++        d => vel.x = accelerate(vel.x, d.signum() as f32 * accel, speed),
++    }
++
++    match c.hook_state {
++        HOOK_IDLE => {
++            c.hooked_player = -1;
++            hook = pos;
++        }
++        HOOK_RETRACT_START..=2 => c.hook_state += 1,
++        HOOK_RETRACT_END => c.hook_state = HOOK_RETRACTED,
++        HOOK_FLYING => {
++            let dir = vec2::new(c.hook_dx as f32 / 256.0, c.hook_dy as f32 / 256.0);
++            let mut to = hook + dir * 80.0;
++            if vec2::distance(pos, to) > 380.0 {
++                c.hook_state = HOOK_RETRACT_START;
++                to = pos + (to - pos).normalize() * 380.0;
++            }
++            if let Some((hit, stays)) = map.hook_hit(hook, to) {
++                to = hit;
++                if c.hook_state == HOOK_FLYING {
++                    c.hook_state = if stays { HOOK_GRABBED } else { HOOK_RETRACT_START };
++                }
++            }
++            hook = to;
++        }
++        _ => {}
++    }
++    if c.hook_state == HOOK_GRABBED {
++        if c.hooked_player == -1 && vec2::distance(hook, pos) > 46.0 {
++            let mut pull = (hook - pos).normalize() * 3.0;
++            if pull.y > 0.0 {
++                pull.y *= 0.3;
++            }
++            pull.x *= if pull.x * c.direction as f32 > 0.0 { 0.95 } else { 0.75 };
++            let new = vel + pull;
++            if new.length() < 15.0 || new.length() < vel.length() {
++                vel = new;
++            }
++        }
++        c.hook_tick += 1;
++        if c.hooked_player != -1 && c.hook_tick > 60 {
++            c.hooked_player = -1;
++            c.hook_state = HOOK_RETRACTED;
++            hook = pos;
++        }
++    }
++    if vel.length() > 6000.0 {
++        vel = vel.normalize() * 6000.0;
++    }
++
++    let fast = vel.length() * 50.0;
++    let ramp = if fast < 550.0 { 1.0 } else { 1.0 / 1.4f32.powf((fast - 550.0) / 2000.0) };
++    vel.x *= ramp;
++    let steps = vel.length() as i32 + 1;
++    for _ in 0..steps {
++        let mut to = pos + vel * (1.0 / steps as f32);
++        if map.solid_box(to.x, to.y) {
++            let (down, side) = (map.solid_box(pos.x, to.y), map.solid_box(to.x, pos.y));
++            if down || !side {
++                to.y = pos.y;
++                vel.y = 0.0;
++            }
++            if side || !down {
++                to.x = pos.x;
++                vel.x = 0.0;
++            }
++        }
++        pos = to;
++    }
++    vel.x /= ramp;
++
++    c.x = round(pos.x);
++    c.y = round(pos.y);
++    c.vel_x = round(vel.x * 256.0);
++    c.vel_y = round(vel.y * 256.0);
++    c.hook_x = round(hook.x);
++    c.hook_y = round(hook.y);
++    c.tick += 1;
++}
++
++/// What the server sent last about a player, and what became of it
++struct Evolved {
++    sent: CharacterCore,
++    now: CharacterCore,
++}
++
++fn same(a: &CharacterCore, b: &CharacterCore) -> bool {
++    let key = |c: &CharacterCore| {
++        [
++            c.tick, c.x, c.y, c.vel_x, c.vel_y, c.direction, c.jumped, c.hooked_player, c.hook_state, c.hook_tick,
++            c.hook_x, c.hook_y, c.hook_dx, c.hook_dy,
++        ]
++    };
++    key(a) == key(b)
++}
++
++/// The player at this tick
++fn current(evolved: &mut HashMap<u16, Evolved>, id: u16, core: &CharacterCore, tick: i32, map: &Map) -> CharacterCore {
++    if core.tick == 0 || tick - core.tick > MAX_EVOLVE || tick <= core.tick {
++        evolved.remove(&id);
++        return *core;
++    }
++    let known = evolved.entry(id).or_insert(Evolved { sent: *core, now: *core });
++    if !same(&known.sent, core) || known.now.tick > tick {
++        *known = Evolved { sent: *core, now: *core };
++    }
++    while known.now.tick < tick {
++        evolve(&mut known.now, map);
++    }
++    CharacterCore { angle: core.angle, ..known.now }
++}
 +
 +fn text(ints: &[i32]) -> String {
 +    let mut bytes = Vec::new();
@@ -130,7 +377,9 @@ index 0000000..678157e
 +    last: i32,
 +}
 +
-+fn run(input: &str, output: &str) -> Result<(), Box<dyn Error>> {
++fn run(input: &str, output: &str, map: Option<&str>) -> Result<(), Box<dyn Error>> {
++    let map = map.map(Map::load).transpose()?;
++    let mut evolved = HashMap::new();
 +    let file = BufReader::new(File::open(input)?);
 +    let mut demo = DemoReader::<Protocol>::new(file, &mut warn::Ignore)?;
 +    let mut tick = 0;
@@ -173,18 +422,35 @@ index 0000000..678157e
 +                    let id = *id;
 +                    match object {
 +                        SnapObj::Character(c) => {
-+                            let core = &c.character_core;
-+                            let continues = active.get(&id).map_or(false, |t| t.last >= tick - 5);
++                            let core = &match &map {
++                                Some(map) => current(&mut evolved, id, &c.character_core, tick, map),
++                                None => c.character_core,
++                            };
++                            let gap = if map.is_some() { MAX_GAP } else { 5 };
++                            let continues = active.get(&id).map_or(false, |t| t.last >= tick - gap);
 +                            if !continues {
 +                                let new = Track { cid: id, from: tick, last: tick - 1, rows: Vec::new() };
 +                                tracks.extend(active.insert(id, new));
 +                            }
 +                            let track = active.get_mut(&id).unwrap();
-+                            // Skipped ticks look the same as the one before them
-+                            while track.last < tick - 1 {
-+                                let from = track.rows.len() - FIELDS;
-+                                track.rows.extend_from_within(from..);
++                            // Skipped ticks look the same as the one before them, in demos of clients the player moves
++                            // on to where they are next. Teleports aren't smoothed.
++                            let left = tick - track.last;
++                            let start = track.rows.len().saturating_sub(FIELDS);
++                            for step in 1..left {
++                                track.rows.extend_from_within(start..start + FIELDS);
 +                                track.last += 1;
++                                let to = [core.x, core.y, core.hook_x, core.hook_y];
++                                let far = |i: usize, k: usize| (to[k] - track.rows[start + i]).abs() > 100 * (left + 1);
++                                if map.is_none() || far(0, 0) || far(1, 1) {
++                                    continue;
++                                }
++                                let hooking = core.hook_state > 0 && track.rows[start + 4] >> 4 & 1 != 0;
++                                let row = track.rows.len() - FIELDS;
++                                for (k, &i) in [0, 1, 6, 7].iter().enumerate().take(if hooking { 4 } else { 2 }) {
++                                    let from = track.rows[start + i];
++                                    track.rows[row + i] = from + ((to[k] - from) as f32 * step as f32 / left as f32).round() as i32;
++                                }
 +                            }
 +                            // The game adds the sounds of air jumps and of turning around on its own
 +                            if let Some(from) = track.rows.len().checked_sub(FIELDS) {
@@ -207,7 +473,9 @@ index 0000000..678157e
 +                                | (c.player_flags & 0xffff) << 11;
 +                            track.rows.extend_from_slice(&[
 +                                core.x, core.y, core.vel_x, core.vel_y, state, core.hooked_player,
-+                                core.hook_x, core.hook_y, c.attack_tick, 0, 0,
++                                core.hook_x, core.hook_y, c.attack_tick,
++                                ((core.angle as f32 / 256.0).cos() * 1000.0) as i32,
++                                ((core.angle as f32 / 256.0).sin() * 1000.0) as i32,
 +                            ]);
 +                            track.last = tick;
 +                            let now = [c.health, c.armor, c.ammo_count];
@@ -216,7 +484,7 @@ index 0000000..678157e
 +                            }
 +                        }
 +                        SnapObj::DdnetCharacter(c) => {
-+                            if let Some(track) = active.get_mut(&id).filter(|t| t.last == tick) {
++                            if let Some(track) = active.get_mut(&id).filter(|t| t.last == tick && (c.target_x != 0 || c.target_y != 0)) {
 +                                let n = track.rows.len();
 +                                track.rows[n - 2] = c.target_x;
 +                                track.rows[n - 1] = c.target_y;
@@ -383,11 +651,11 @@ index 0000000..678157e
 +
 +fn main() {
 +    let args: Vec<String> = env::args().collect();
-+    if args.len() != 3 {
-+        eprintln!("USAGE: {} <DEMO> <OUTPUT>", args[0]);
++    if args.len() != 3 && args.len() != 4 {
++        eprintln!("USAGE: {} <DEMO> <OUTPUT> [<MAP>]", args[0]);
 +        process::exit(1);
 +    }
-+    if let Err(err) = run(&args[1], &args[2]) {
++    if let Err(err) = run(&args[1], &args[2], args.get(3).map(|s| &s[..])) {
 +        eprintln!("{}", err);
 +        process::exit(1);
 +    }

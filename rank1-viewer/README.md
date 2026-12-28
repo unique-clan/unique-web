@@ -2,12 +2,20 @@
 
 Shows the rank 1 run of a map on its map page (`/map/<name>`), with a "Watch rank 1" button on the screenshot. There is nothing to download.
 
-A background job looks up the rank 1 of every map in the database and takes the recording that belongs to it from the storage. It needs no list of recordings: `record_race.GameId` is the file name. Records without a `GameId` (before October 2025) can't be shown.
+A background job looks up the rank 1 of every map in the database and takes the recording that belongs to it from the storage. It needs no list of recordings: `record_race.GameId` is the file name. Records without a `GameId` (before October 2025) can only be shown from a demo, see below.
 
 - **New rank 1:** its recording is kept right away, the run appears on the website after 7 days. Until then the page has no viewer, because beaten runs aren't shown either.
 - **Rank 1 deleted:** the previous record is shown again.
 - **Beaten or deleted:** the recording is kept for 30 more days, the run is removed from the website.
 - **Database or storage not reachable:** nothing is changed.
+
+## Demos
+
+Demos of old records go into `data/demos/`, subfolders are fine and the file names don't matter. The job finds out the map, who finished and in what time. If that is the rank 1 of the map, it shows the run. For every demo it can't use, it says why, once.
+
+- A recording of the server is preferred if there is one.
+- The demo needs the finish in it, and the player has to be visible for the whole run.
+- Demos stay private. If one is removed from the folder, its run is gone from the website after the next job.
 
 ## Storage
 
@@ -30,11 +38,13 @@ Once the job has kept a recording, the storage may delete it. A record that beco
 | `RANK1_KEEP_DAYS` | 30 | How long recordings of former records are kept |
 | `RANK1_CURSOR` | `false` | `true` shows the cursor of the player |
 | `RANK1_KEYS` | `false` | `true` adds a button that shows the pressed keys |
+| `RANK1_DEMOS` | `data/demos` | Folder with demos of players |
 | `RANK1_DATA` | `data` | Folder for everything the job writes |
 
 ## Files
 
 - `data/archive/` has the recordings, compressed with Brotli. Private. To read one: `brotli -d <file>`
+- `data/demos/` has demos of players for old records. Private
 - `data/runs/` has what the viewer loads: only the run itself, without other players or messages of the server
 - `data/state.json` says what is shown on which map
 - `tools/libtw2.patch` are the converters, as changes to [libtw2](https://github.com/heinrich5991/libtw2)
