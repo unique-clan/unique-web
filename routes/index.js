@@ -82,7 +82,7 @@ router.get("/", async function (req, res, next) {
         orFallback(serverStatus.getServerList(), []),
     ]);
     res.render("index", {
-        title: "Unique Clan",
+        title: "Unique",
         maps: activity.maps,
         records: activity.records,
         locations: locations,

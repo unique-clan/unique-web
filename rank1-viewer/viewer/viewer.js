@@ -10,10 +10,20 @@ const ICONS = {
     play: svg("M6 3.5v13l10.500-6.500z", true),
     pause: svg("M5 4h3.600v12H5zM11.400 4H15v12h-3.600z", true),
     keys: svg("M2.500 5.500h15v9h-15zM5.500 8.500h.01M8.500 8.500h.01M11.500 8.500h.01M14.500 8.500h.01M6.500 11.700h7"),
+    flag: svg("M5 17.500v-15M5 3.500h10l-2.500 3.500 2.500 3.500H5"),
     muted: svg("M3 7.500v5h3.500L11 16.500v-13L6.500 7.500zM14 8l4 4M18 8l-4 4"),
     sound: svg("M3 7.500v5h3.500L11 16.500v-13L6.500 7.500zM13.500 7.500a3.500 3.500 0 010 5M15.800 5a7 7 0 010 10"),
     full: svg("M3 7.500V3h4.500M12.500 3H17v4.500M17 12.500V17h-4.500M7.500 17H3v-4.500"),
 };
+
+const FLAG = "rank1-flag";
+function savedFlag() {
+    try {
+        return localStorage.getItem(FLAG) !== "off";
+    } catch {
+        return true;
+    }
+}
 
 const VOLUME = "rank1-volume";
 function savedVolume() {
@@ -32,7 +42,7 @@ class Viewer {
     constructor(button) {
         const { run, map, cid, start, finish, time, name } = button.dataset;
         Object.assign(this, { button, run, map, name, cid: +cid, start: +start, finish: +finish, time: +time });
-        Object.assign(this, { t: 0, from: 0, to: 1, playing: false, speed: 1, keys: false, sound: false, volume: savedVolume() });
+        Object.assign(this, { t: 0, from: 0, to: 1, playing: false, speed: 1, keys: false, flag: "flag" in button.dataset && (!("flagButton" in button.dataset) || savedFlag()), sound: false, volume: savedVolume() });
         const control = (id, label, icon) => `<button type="button" data-id="${id}" aria-label="${label}" title="${label}">${icon}</button>`;
         const root = (this.root = document.createElement("div"));
         root.className = "shot rank1";
@@ -41,7 +51,7 @@ class Viewer {
             <div class="hint" data-id="hint" hidden>The map was changed after this run</div>
             <div class="controls" data-id="controls" hidden>${control("play", "Play", ICONS.play)}<span class="clock" data-id="clock"></span>
             <div class="line" data-id="line" role="slider" tabindex="0" aria-label="Position"><div class="done" data-id="done"></div><div data-id="marks"></div><div class="knob" data-id="knob"></div></div>
-            <button type="button" class="speed" data-id="speed" title="Speed" aria-label="Speed">1×</button>${"keys" in button.dataset ? control("keys", "Pressed keys", ICONS.keys) : ""}${control("sound", "Sound", ICONS.muted)}
+            <button type="button" class="speed" data-id="speed" title="Speed" aria-label="Speed">1×</button>${"keys" in button.dataset ? control("keys", "Pressed keys", ICONS.keys) : ""}${"flagButton" in button.dataset ? control("flag", "Flag of the record holder", ICONS.flag) : ""}${control("sound", "Sound", ICONS.muted)}
             <input class="volume" type="range" min="0" max="100" value="0" data-id="volume" aria-label="Volume" title="Volume">${control("full", "Full screen", ICONS.full)}</div>`;
         root.tabIndex = -1;
         this.at = Object.fromEntries([...root.querySelectorAll("[data-id]")].map((e) => [e.dataset.id, e]));
@@ -84,6 +94,11 @@ class Viewer {
         at.play.onclick = at.stage.onclick = () => this.play(!this.playing);
         at.speed.onclick = () => this.setSpeed(SPEEDS[(SPEEDS.indexOf(this.speed) + 1) % SPEEDS.length]);
         if (at.keys) at.keys.onclick = () => at.keys.setAttribute("aria-pressed", (this.keys = !this.keys));
+        if (at.flag) {
+            at.flag.hidden = !this.scene.carried.some((f) => f.from < this.finish);
+            at.flag.setAttribute("aria-pressed", this.flag);
+            at.flag.onclick = () => this.setFlag(!this.flag);
+        }
         at.sound.onclick = () => this.setSound(!this.sound);
         at.volume.oninput = () => this.setVolume(Number(at.volume.value));
         at.full.onclick = () => (document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen?.().catch(() => {}));
@@ -171,6 +186,14 @@ class Viewer {
         this.at.speed.textContent = speed + "×";
     }
 
+    setFlag(on) {
+        this.flag = on;
+        this.at.flag.setAttribute("aria-pressed", on);
+        try {
+            localStorage.setItem(FLAG, on ? "on" : "off");
+        } catch {}
+    }
+
     setVolume(volume) {
         if (volume > 0) {
             this.volume = volume;
@@ -217,7 +240,7 @@ class Viewer {
             if (this.t >= this.to) this.play(false);
         }
         // Nothing changes while it's paused
-        const shown = [this.t, this.keys, this.root.classList.contains("is-idle")].join();
+        const shown = [this.t, this.keys, this.flag, this.root.classList.contains("is-idle")].join();
         if (shown !== this.shown) this.draw();
         this.shown = shown;
     }
@@ -235,7 +258,7 @@ class Viewer {
     draw() {
         const { at, t } = this;
         const camera = this.camera();
-        this.renderer.render(this.scene, t, camera, { cid: this.cid, cursor: "cursor" in this.button.dataset, vitals: true });
+        this.renderer.render(this.scene, t, camera, { cid: this.cid, cursor: "cursor" in this.button.dataset, flag: this.flag, vitals: true });
         this.drawText(camera);
         const place = ((t - this.from) / (this.to - this.from)) * 100 + "%";
         at.done.style.width = at.knob.style.left = place;

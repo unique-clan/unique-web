@@ -624,7 +624,8 @@ export class Renderer {
   }
 
   /** Draws everything that isn't text. `entities` goes from 0 (off) to 1 (only entities). */
-  render(scene, t, cam, { entities = 0, cid = -1, others = 1, plainSkins = false, cursor = false, vitals = false } = {}) {
+  render(scene, t, cam, { entities = 0, cid = -1, others = 1, plainSkins = false, cursor = false, flag = true, vitals = false } = {}) {
+    this.recordFlag = flag;
     Object.assign(this, { cid, others, plainSkins });
     const gl = this.gl, { width: W, height: H } = this.canvas, aspect = W / H, ms = t * 1000 / TICKS;
     gl.viewport(0, 0, W, H);
@@ -735,9 +736,11 @@ export class Renderer {
     if (!this.game) return;
     for (const e of scene.trailsAt(t)) this.as(e.owner, () => this.drawParticles(e, t));
     for (const p of scene.pickups) this.drawPickup(p, t);
-    for (const f of scene.flags) if (f.from <= t && t < f.to + 1) this.sprite(this.game, game(f.team ? 12 : 16, 8, 4, 8), f.x, f.y - 31.5, 42, 84);
+    const flag = (team, x, y) => this.sprite(this.game, game(team ? 12 : 16, 8, 4, 8), x, y - 31.5, 42, 84);
+    for (const f of scene.flags) if (f.from <= t && t < f.to + 1) flag(f.team, f.x, f.y);
     for (const s of scene.shotsAt(t)) this.as(s.owner, () => s.laser ? this.drawLaser(s, t) : this.drawShot(s, t));
-    const chars = scene.charactersAt(t);
+    const chars = scene.charactersAt(t), holder = scene.character(this.cid, t);
+    if (holder && this.recordFlag) for (const f of scene.carried) if (f.from <= t && t < f.to + 1) flag(f.team, holder.x, holder.y);
     // The followed player in front
     chars.sort((a, b) => (a.cid === this.cid) - (b.cid === this.cid));
     for (const c of chars) if (c.hooking) this.as(c.cid, () => this.drawHook(c, chars));
@@ -918,6 +921,7 @@ export class Scene {
     // Health, shields and ammo by player, only where the game shows them
     this.vitals = new Map();
     for (const [tick, cid, health, armor, ammo] of h.vitals || []) this.vitals.set(cid, [...(this.vitals.get(cid) || []), { tick, health, armor, ammo }]);
+    this.carried = (h.carried || []).map(([team, from, to]) => ({ team, from, to }));
     this.flags = h.flags.map(([team, x, y, from, to]) => ({ team, x, y, from, to }));
     this.findOwners();
     this.trails = this.shots.filter(s => WEAPONS[s.weapon]?.shot && !s.laser).map(s => ({

@@ -18,7 +18,7 @@ block content
     }
   .card.media-card
     if rank1
-      button.shot.rank1-start(type="button", data-run=`/rank1/run/${rank1.key}?v=${rank1.built}`, data-map=`/static/maps/${encodeURIComponent(map.Map)}.map`, data-name=rank1.name, data-cid=rank1.cid, data-start=rank1.start, data-finish=rank1.finish, data-time=rank1.time, data-changed=!rank1.sameMap, data-cursor=rank1.cursor, data-keys=rank1.keys, aria-label=`Watch rank 1: ${rank1.name}, ${formatTime(rank1.time)}`)
+      button.shot.rank1-start(type="button", data-run=`/rank1/run/${rank1.key}?v=${rank1.built}`, data-map=`/static/maps/${encodeURIComponent(map.Map)}.map`, data-name=rank1.name, data-cid=rank1.cid, data-start=rank1.start, data-finish=rank1.finish, data-time=rank1.time, data-changed=!rank1.sameMap, data-cursor=rank1.cursor, data-keys=rank1.keys, data-flag=rank1.flag, data-flag-button=rank1.flagButton, aria-label=`Watch rank 1: ${rank1.name}, ${formatTime(rank1.time)}`)
         img(src=`/static/img/maps/${encodeURIComponent(map.Map)}.png`, alt="")
         span.play
           svg(viewBox="0 0 24 24", aria-hidden="true")

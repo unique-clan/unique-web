@@ -58,5 +58,5 @@ exports.runOf = function (map, topTen) {
         return null; // The job hasn't run yet
     }
     const run = Object.hasOwn(state.maps, map) && state.maps[map];
-    return run && !run.waiting && topTen.some((r) => Number(r.rank) === 1 && r.Name === run.name && Math.abs(r.Time - run.time) < 0.0005) ? { ...run, cursor: config.cursor && run.cursor, keys: config.keys && run.keys } : null;
+    return run && !run.waiting && topTen.some((r) => Number(r.rank) === 1 && r.Name === run.name && Math.abs(r.Time - run.time) < 0.0005) ? { ...run, cursor: config.cursor && run.cursor, keys: config.keys && run.keys, flag: config.flag, flagButton: config.flag && config.flagButton } : null;
 };

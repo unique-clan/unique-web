@@ -20,12 +20,15 @@ const DAY = 24 * 60 * 60 * 1000;
 const BEFORE = 5 * TICKS; // shown before the start line and after the finish
 const AFTER = 2 * TICKS;
 const WORKERS = 2;
+const VERSION = 3; // another number makes all runs again
 
 // The same time can be there more than once, the oldest one is the record
 const recordsQuery =
     "SELECT r.Map, r.Name, r.Time, UNIX_TIMESTAMP(r.Timestamp) AS At, r.GameId FROM record_race r " +
     "JOIN (SELECT Map, MIN(Time) AS Time FROM record_race GROUP BY Map) b ON r.Map = b.Map AND r.Time = b.Time " +
     "JOIN record_maps m ON r.Map = m.Map ORDER BY r.Map, r.Timestamp;";
+
+const historyQuery = "SELECT Map, Name, Time, UNIX_TIMESTAMP(Timestamp) AS At FROM cache_records;";
 
 const tool = (name, args) =>
     run(path.join(__dirname, "bin", name + (process.platform === "win32" ? ".exe" : "")), args, {
@@ -134,14 +137,15 @@ async function build(record, file, temp, due) {
         file, demo,
     ]);
     await tool("demo_preview", [demo, bin]);
-    fs.writeFileSync(runFile(entry.key), await promisify(zlib.gzip)(removeInput(fs.readFileSync(bin)), { level: 9 }));
+    const shown = demos.addRecordFlag(fs.readFileSync(bin), record.heldBefore ? 0 : finish.tick + 1);
+    fs.writeFileSync(runFile(entry.key), await promisify(zlib.gzip)(removeInput(shown), { level: 9 }));
 
     const map = path.join(config.maps, record.Map + ".map");
     const played = fs.existsSync(map) && crypto.createHash("sha256").update(fs.readFileSync(map)).digest("hex") === header.map_sha256;
-    return { ...entry, cid: finish.cid, start, finish: finish.tick, sameMap: played, cursor: config.cursor, keys: config.keys, built: Date.now() };
+    return { ...entry, cid: finish.cid, start, finish: finish.tick, sameMap: played, version: VERSION, cursor: config.cursor, keys: config.keys, built: Date.now() };
 }
 
-const sameSettings = (current) => ["cursor", "keys"].every((name) => Boolean(current?.[name]) === config[name]);
+const sameSettings = (current) => current?.version === VERSION && ["cursor", "keys"].every((name) => Boolean(current?.[name]) === config[name]);
 
 /** Makes sure that the recording of this record is kept, and that the viewer shows it once it's old enough. Returns whether that worked. */
 async function update(record, rebuild) {
@@ -202,8 +206,8 @@ async function updateFromDemo(record, list, rebuild) {
     try {
         for (const demo of list) {
             const known = state.demos[demo.name];
-            if (rebuild || known?.tag !== demo.tag) {
-                state.demos[demo.name] = { tag: demo.tag };
+            if (rebuild || known?.tag !== demo.tag || known.version !== VERSION) {
+                state.demos[demo.name] = { tag: demo.tag, version: VERSION };
                 try {
                     state.demos[demo.name].finishes = await demos.finishes(demo, temp);
                 } catch (err) {
@@ -214,12 +218,13 @@ async function updateFromDemo(record, list, rebuild) {
             const finish = entry.finishes && demos.find(entry.finishes, record);
             if (!finish) continue;
             try {
-                const { bin, start, sameMap } = await demos.build(demo, finish, record, temp, BEFORE, AFTER);
-                fs.writeFileSync(runFile(key), await promisify(zlib.gzip)(removeInput(bin), { level: 9 }));
+                const { bin, start, end, sameMap } = await demos.build(demo, finish, record, temp, BEFORE, AFTER);
+                const shown = record.heldBefore ? demos.addRecordFlag(bin, 0) : bin;
+                fs.writeFileSync(runFile(key), await promisify(zlib.gzip)(removeInput(shown), { level: 9 }));
                 delete entry.problem;
                 state.maps[record.Map] = {
                     key, name: record.Name, time: record.Time, gameId: record.GameId, demo: demo.name, demoTag: demo.tag,
-                    cid: finish.cid, start, finish: finish.tick, sameMap, cursor: config.cursor, keys: config.keys, built: Date.now(),
+                    cid: finish.cid, start, finish: end, sameMap, version: VERSION, cursor: config.cursor, keys: config.keys, built: Date.now(),
                 };
                 console.log(`${record.Map}: ${record.Name} ${sql.formatTime(record.Time)}, from ${demo.name}`);
                 return true;
@@ -251,7 +256,7 @@ function reportDemos(all, records) {
         else if (shown && !shown.demo) status = `${map} already has a recording of the server`;
         else if (shown) status = `${map} is already shown from ${shown.demo}`;
         else if (entry.finishes) {
-            const own = entry.finishes.map((f) => `${f.name} ${sql.formatTime(f.time)}`);
+            const own = entry.finishes.filter((f) => f.time).map((f) => `${f.name} ${sql.formatTime(f.time)}`);
             status = `rank 1 of ${map} is ${best.Name} ${sql.formatTime(best.Time)}, the demo has ${own.slice(-3).join(", ") || "no finish"}`;
         }
         if (status !== entry.status && status !== "shown") console.log(`${demo.name}: not used, ${status}`);
@@ -272,7 +277,7 @@ async function main() {
     const allDemos = demos.list();
 
     const connection = await sql.newMysqlConn();
-    const [rows] = await connection.query(recordsQuery).finally(() => connection.end());
+    const [[rows], [history]] = await Promise.all([connection.query(recordsQuery), connection.query(historyQuery)]).finally(() => connection.end());
     if (!rows.length) throw new Error("The database has no records, so nothing was changed");
 
     const records = new Map();
@@ -280,6 +285,13 @@ async function main() {
         if (!records.has(row.Map)) records.set(row.Map, []);
         records.get(row.Map).push(row);
     }
+
+    const best = new Map();
+    for (const old of history) {
+        const at = records.get(old.Map)?.[0]?.At;
+        if (old.At < at && !(best.get(old.Map)?.Time <= old.Time)) best.set(old.Map, old);
+    }
+    for (const row of rows) row.heldBefore = best.get(row.Map)?.Name === row.Name;
 
     let failed = 0;
     const queue = [...records];
@@ -299,7 +311,7 @@ async function main() {
                         console.error(`${map}: ${err.message}`);
                     }
                     if (!shown) {
-                        const list = (allDemos.get(map.toLowerCase()) || []).sort((a, b) => (b.map === map) - (a.map === map));
+                        const list = (allDemos.get(map.toLowerCase()) || []).filter((d) => d.map === map || !records.has(d.map)).sort((a, b) => (b.map === map) - (a.map === map));
                         shown = await updateFromDemo(record, list, rebuild);
                     }
                     if (shown) break;

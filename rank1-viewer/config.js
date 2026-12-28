@@ -19,6 +19,8 @@ module.exports = {
     keepDays: Number(process.env.RANK1_KEEP_DAYS || Infinity),
     cursor: process.env.RANK1_CURSOR === "true",
     keys: process.env.RANK1_KEYS === "true",
+    flag: process.env.RANK1_FLAG !== "false",
+    flagButton: process.env.RANK1_FLAG_BUTTON === "true",
     state: path.join(data, "state.json"),
     lock: path.join(data, "lock"),
     archive: path.join(data, "archive"), // private, has the /timeout codes of players

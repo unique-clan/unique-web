@@ -11,10 +11,34 @@ index 78da425..3bae9fa 100644
   "libtw2-map",
   "libtw2-net",
 diff --git a/snapshot/src/snap.rs b/snapshot/src/snap.rs
-index dd29eed..f1c1d26 100644
+index dd29eed..0173d31 100644
 --- a/snapshot/src/snap.rs
 +++ b/snapshot/src/snap.rs
-@@ -594,6 +594,18 @@ impl Snap {
+@@ -468,10 +468,10 @@ impl Snap {
+         } else if raw_type_id < OFFSET_EXTENDED_TYPE_ID {
+             Some(TypeId::Ordinal(raw_type_id))
+         } else {
+-            // `build_from_raw()` should have checked the UUID type IDs.
++            // Unknown if the snapshot has no UUID for it
+             Some(TypeId::Uuid(item_data_to_uuid(
+                 &mut Ignore,
+-                self.raw.item(TYPE_ID_EX, raw_type_id).unwrap(),
++                self.raw.item(TYPE_ID_EX, raw_type_id)?,
+             )?))
+         }
+     }
+@@ -508,7 +508,9 @@ impl Snap {
+                     .get(&key(TYPE_ID_EX, raw_type_id))
+                     .is_none()
+                 {
+-                    return Err(Error::MissingUuidType);
++                    // Some servers have sent those, clients ignore them
++                    prev_checked_raw_type_id = Some(raw_type_id);
++                    continue;
+                 }
+                 prev_checked_raw_type_id = Some(raw_type_id);
+             }
+@@ -594,6 +596,18 @@ impl Snap {
              next_type_id,
          }
      }
@@ -33,7 +57,7 @@ index dd29eed..f1c1d26 100644
  }
  
  pub struct Items<'a> {
-@@ -692,6 +704,10 @@ impl Delta {
+@@ -692,6 +706,10 @@ impl Delta {
          } in to.items()
          {
              let from_data = from.item(raw_type_id, id);
@@ -72,10 +96,10 @@ index e93e904..e514641 100644
  libtw2-net = { path = "../net/" }
 diff --git a/tools/src/bin/demo_preview.rs b/tools/src/bin/demo_preview.rs
 new file mode 100644
-index 0000000..fb2b4cd
+index 0000000..e25798e
 --- /dev/null
 +++ b/tools/src/bin/demo_preview.rs
-@@ -0,0 +1,584 @@
+@@ -0,0 +1,624 @@
 +//! Turns a demo into a compact form that the browser preview can draw directly.
 +//!
 +//! Output: `u32` length of the JSON part, the JSON (padded to four bytes with
@@ -335,6 +359,20 @@ index 0000000..fb2b4cd
 +    key(a) == key(b)
 +}
 +
++/// Whether it's something that happened just once
++fn is_event(object: &SnapObj) -> bool {
++    match object {
++        SnapObj::Explosion(_)
++        | SnapObj::SoundWorld(_)
++        | SnapObj::HammerHit(_)
++        | SnapObj::Spawn(_)
++        | SnapObj::Death(_)
++        | SnapObj::Finish(_)
++        | SnapObj::DamageInd(_) => true,
++        _ => false,
++    }
++}
++
 +/// The player at this tick
 +fn current(evolved: &mut HashMap<u16, Evolved>, id: u16, core: &CharacterCore, tick: i32, map: &Map) -> CharacterCore {
 +    if core.tick == 0 || tick - core.tick > MAX_EVOLVE || tick <= core.tick {
@@ -409,16 +447,33 @@ index 0000000..fb2b4cd
 +    let mut local = -1;
 +    let mut tuning = Value::Null;
 +
++    // Clients don't record a snapshot that is the same as the one before it
++    let mut last_objects: Vec<(SnapObj, u16)> = Vec::new();
++    let mut waiting = false;
++
 +    while let Some(chunk) = demo.next_chunk(&mut warn::Ignore)? {
-+        match chunk {
++        let mut next_tick = None;
++        let objects = match &chunk {
 +            Chunk::Tick { tick: t, .. } => {
-+                tick = t;
-+                first.get_or_insert(t);
++                first.get_or_insert(*t);
++                next_tick = Some(*t);
++                Some(last_objects.clone()).filter(|_| waiting)
 +            }
 +            Chunk::Snapshot(objects) => {
++                waiting = false;
++                let objects: Vec<(SnapObj, u16)> = objects.clone().cloned().collect();
++                if map.is_some() {
++                    last_objects = objects.iter().filter(|(o, _)| !is_event(o)).cloned().collect();
++                }
++                Some(objects)
++            }
++            _ => None,
++        };
++        if let Some(objects) = objects {
++            {
 +                let last_snap = std::mem::replace(&mut snap_tick, tick);
 +                let mut start = Value::Null;
-+                for (object, id) in objects {
++                for (object, id) in &objects {
 +                    let id = *id;
 +                    match object {
 +                        SnapObj::Character(c) => {
@@ -436,13 +491,16 @@ index 0000000..fb2b4cd
 +                            // Skipped ticks look the same as the one before them, in demos of clients the player moves
 +                            // on to where they are next. Teleports aren't smoothed.
 +                            let left = tick - track.last;
++                            let speed = |x: i32, y: i32| (x as f32).hypot(y as f32) / 256.0;
 +                            let start = track.rows.len().saturating_sub(FIELDS);
 +                            for step in 1..left {
 +                                track.rows.extend_from_within(start..start + FIELDS);
 +                                track.last += 1;
 +                                let to = [core.x, core.y, core.hook_x, core.hook_y];
-+                                let far = |i: usize, k: usize| (to[k] - track.rows[start + i]).abs() > 100 * (left + 1);
-+                                if map.is_none() || far(0, 0) || far(1, 1) {
++                                let before = &track.rows[start..start + FIELDS];
++                                let way = ((to[0] - before[0]) as f32).hypot((to[1] - before[1]) as f32);
++                                let fastest = speed(core.vel_x, core.vel_y).max(speed(before[2], before[3]));
++                                if map.is_none() || way > (fastest * 1.5 + 30.0) * left as f32 {
 +                                    continue;
 +                                }
 +                                let hooking = core.hook_state > 0 && track.rows[start + 4] >> 4 & 1 != 0;
@@ -557,6 +615,12 @@ index 0000000..fb2b4cd
 +                    last_timer = Some(start);
 +                }
 +            }
++        }
++        if let Some(t) = next_tick {
++            tick = t;
++            waiting = !last_objects.is_empty();
++        }
++        match chunk {
 +            Chunk::Message(message) => match message {
 +                Game::SvChat(m) => messages.push(json!([
 +                    tick, "chat", m.client_id, String::from_utf8_lossy(m.message), m.team
@@ -581,7 +645,7 @@ index 0000000..fb2b4cd
 +                }
 +                _ => {}
 +            },
-+            Chunk::Invalid => {}
++            _ => {}
 +        }
 +    }
 +    let first = first.ok_or("The recording has nothing in this part")?;

@@ -38,6 +38,8 @@ Once the job has kept a recording, the storage may delete it. A record that beco
 | `RANK1_KEEP_DAYS` | forever | How many days recordings of former records are kept |
 | `RANK1_CURSOR` | `false` | `true` shows the cursor of the player |
 | `RANK1_KEYS` | `false` | `true` adds a button that shows the pressed keys |
+| `RANK1_FLAG` | `true` | `false` removes the blue flag of the record holder |
+| `RANK1_FLAG_BUTTON` | `false` | `true` adds a button that hides the flag |
 | `RANK1_DEMOS` | `data/demos` | Folder with demos of players |
 | `RANK1_DATA` | `data` | Folder for everything the job writes |
 
