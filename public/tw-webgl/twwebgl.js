@@ -300,6 +300,10 @@ tw.parseMapLayerTiles = function(layerData) {
 
   //TODO: name
 
+  // DDNet: the tiles of the front layer are stored separately
+  var front = (obj.version >= 3 ? 20 : 17)*4;
+  obj.front = layerData.byteLength >= front+4 ? d.getInt32(front, true) : -1;
+
   return obj;
 };
 
@@ -467,6 +471,11 @@ tw.Map = function(mapData) {
         if (tileLayerInfo.flags & 1) { // TILESLAYERFLAG_GAME
           var tileData = dFile.getData(tileLayerInfo.data);
           tw.setCameraPos(tileData, tileLayerInfo.width, tileLayerInfo.height);
+          grp.addEntities(tileData, tileLayerInfo.width, tileLayerInfo.height);
+        } else if (tileLayerInfo.flags & 8) { // TILESLAYERFLAG_FRONT
+          var tileData = dFile.getData(tileLayerInfo.front);
+          if (tileData)
+            grp.addEntities(tileData, tileLayerInfo.width, tileLayerInfo.height);
         }
 
         if (tileLayerInfo.image == -1)
@@ -667,6 +676,66 @@ tw.Map.Group.prototype.addTileLayer = function(width, height, tiles, color, text
   var newLayer = new tw.TileLayer(width, height, tiles, color, this);
   newLayer.texture = texture;
   this.layers.push(newLayer);
+};
+
+// Flags, hearts, shields and weapons: position in game.png (32x16 parts) and size
+tw.ENTITIES = {
+  195: { name: 'flag', uv: [16, 8, 4, 8], w: 42, h: 84, flag: true }, // red
+  196: { name: 'flag', uv: [12, 8, 4, 8], w: 42, h: 84, flag: true }, // blue
+  197: { name: 'shield', uv: [12, 2, 2, 2], size: 64 },
+  198: { name: 'heart', uv: [10, 2, 2, 2], size: 64 },
+  199: { name: 'shotgun', uv: [2, 6, 8, 2], size: 96 },
+  200: { name: 'grenade', uv: [2, 8, 7, 2], size: 96 },
+  201: { name: 'ninja', uv: [2, 10, 8, 2], size: 96 },
+  202: { name: 'laser', uv: [2, 12, 7, 3], size: 92 },
+};
+
+tw.Map.Group.prototype.addEntities = function(tileData, width, height) {
+  var tiles = new Uint8Array(tileData);
+  var white = { r: 255, g: 255, b: 255, a: 255 };
+  var hidden = String(tw.getParams().hide || '').split(',');
+  var quads = [];
+
+  for (var i = 0; i < width*height; i++) {
+    var e = tw.ENTITIES[tiles[i*4]];
+    if (!e || hidden.indexOf(e.name) >= 0)
+      continue;
+
+    var u0 = e.uv[0]*32, v0 = e.uv[1]*64, u1 = u0+e.uv[2]*32, v1 = v0+e.uv[3]*64;
+    var scale = e.size / Math.sqrt(e.uv[2]*e.uv[2]+e.uv[3]*e.uv[3]);
+    quads.push({
+      x: i%width*32+16,
+      y: Math.floor(i/width)*32+16 - (e.flag ? 31.5 : 0),
+      w: e.w || e.uv[2]*scale,
+      h: e.h || e.uv[3]*scale,
+      flag: e.flag,
+      points: [{}, {}, {}, {}],
+      colors: [white, white, white, white],
+      texCoords: [{ x: u0, y: v0 }, { x: u1, y: v0 }, { x: u0, y: v1 }, { x: u1, y: v1 }]
+    });
+  }
+
+  if (!quads.length)
+    return;
+
+  tw.gameTexture = tw.gameTexture || tw.loadTexture({ extern: true, imgUrl: '/rank1/assets/game.png', name: 'game', width: 1024, height: 512 });
+  var layer = new tw.QuadLayer(tw.gameTexture, quads);
+
+  layer.tick = function() {
+    for (var i = 0; i < this.quads.length; i++) {
+      var q = this.quads[i];
+      var swing = Date.now()/1000*2 + (q.x+q.y)/32;
+      var x = q.x + (q.flag ? 0 : Math.cos(swing)*2.5);
+      var y = q.y + (q.flag ? 0 : Math.sin(swing)*2.5);
+      for (var p = 0; p < 4; p++) {
+        q.points[p].x = (x + (p&1 ? q.w : -q.w)/2)*1024;
+        q.points[p].y = (y + (p&2 ? q.h : -q.h)/2)*1024;
+      }
+    }
+    tw.QuadLayer.prototype.tick.call(this);
+  };
+
+  this.layers.push(layer);
 };
 
 tw.Map.Group.prototype.tick = function() {

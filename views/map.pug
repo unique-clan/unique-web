@@ -52,7 +52,7 @@ block content
           dd
             +mapLink(alternate.map)
       .actions
-        a.btn.btn-primary(href="/static/tw-webgl/?map=" + encodeURIComponent(`/static/maps/${map.Map}.map`)) Preview map
+        a.btn.btn-primary(href="/static/tw-webgl/?map=" + encodeURIComponent(`/static/maps/${map.Map}.map`) + (hide && `&hide=${encodeURIComponent(hide)}`)) Preview map
         a.btn(href=`/static/maps/${encodeURIComponent(map.Map)}.map`) Download
 
   .split.section

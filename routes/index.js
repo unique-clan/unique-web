@@ -191,10 +191,17 @@ router.get("/map/:map", async function (req, res, next) {
         topTen: topTen,
         lastRecords: lastRecords,
         rank1: rank1.runOf(map[0].Map, topTen),
+        hide: hiddenInPreview(map[0].Map),
         formatTime: sql.formatTime,
         getMappers: sql.getMappers,
     });
 });
+
+function hiddenInPreview(map) {
+    const lists = [process.env.PREVIEW_HIDE ?? "shotgun,laser,ninja"];
+    if (/no_wpns/i.test(map)) lists.push(process.env.PREVIEW_HIDE_NO_WPNS ?? "grenade");
+    return lists.join(",").split(",").map((name) => name.trim()).filter(Boolean).join(",");
+}
 
 router.get("/mapper/:mapper", async function (req, res, next) {
     const pattern = "%" + sql.escapeLike(req.params.mapper) + "%";
