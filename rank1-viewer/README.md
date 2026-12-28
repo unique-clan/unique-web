@@ -6,7 +6,7 @@ A background job looks up the rank 1 of every map in the database and takes the 
 
 - **New rank 1:** its recording is kept right away, the run appears on the website after 7 days. Until then the page has no viewer, because beaten runs aren't shown either.
 - **Rank 1 deleted:** the previous record is shown again.
-- **Beaten or deleted:** the recording is kept for 30 more days, the run is removed from the website.
+- **Beaten or deleted:** the recording is kept, the run is removed from the website.
 - **Database or storage not reachable:** nothing is changed.
 
 ## Demos
@@ -25,7 +25,7 @@ Demos of old records go into `data/demos/`, subfolders are fine and the file nam
 - Recordings should be uploaded once they are complete. If one is replaced by a longer one within 2 days, the job takes that.
 - **Recordings must not be public.** They have the `/timeout` codes of players, which let others take over their tee.
 
-Once the job has kept a recording, the storage may delete it. A record that becomes rank 1 later on (because others were deleted) can only be shown if its recording is still in the storage or was rank 1 in the last 30 days.
+Once the job has kept a recording, the storage may delete it. A record that becomes rank 1 later on (because others were deleted) can only be shown if its recording is still in the storage or was kept because it was rank 1 before.
 
 ## Settings
 
@@ -35,7 +35,7 @@ Once the job has kept a recording, the storage may delete it. A record that beco
 | `RANK1_RECORDINGS_TOKEN` | | Token for the address |
 | `RANK1_GAME_DATA` | | `data` folder of DDNet |
 | `RANK1_DELAY_DAYS` | 7 | Age at which a record is shown |
-| `RANK1_KEEP_DAYS` | 30 | How long recordings of former records are kept |
+| `RANK1_KEEP_DAYS` | forever | How many days recordings of former records are kept |
 | `RANK1_CURSOR` | `false` | `true` shows the cursor of the player |
 | `RANK1_KEYS` | `false` | `true` adds a button that shows the pressed keys |
 | `RANK1_DEMOS` | `data/demos` | Folder with demos of players |

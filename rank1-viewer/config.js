@@ -15,8 +15,8 @@ module.exports = {
     gameData: process.env.RANK1_GAME_DATA && path.resolve(__dirname, process.env.RANK1_GAME_DATA),
     // How old a record has to be before the website shows its run
     delayDays: Number(process.env.RANK1_DELAY_DAYS || 7),
-    // How long the recordings of beaten or deleted records are kept
-    keepDays: Number(process.env.RANK1_KEEP_DAYS || 30),
+    // How long the recordings of beaten or deleted records are kept, forever if it isn't set
+    keepDays: Number(process.env.RANK1_KEEP_DAYS || Infinity),
     cursor: process.env.RANK1_CURSOR === "true",
     keys: process.env.RANK1_KEYS === "true",
     state: path.join(data, "state.json"),
