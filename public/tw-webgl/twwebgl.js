@@ -29,7 +29,7 @@ tw.init = function(attrs) {
   tw.canvas.style.background = '#000000';
 
   try {
-    tw.gl = tw.canvas.getContext('webgl') || tw.canvas.getContext('experimental-webgl');
+    tw.gl = tw.canvas.getContext('webgl2', { alpha: false });
   } catch(e) {
     alert('Failed to initialise webgl: \'' + e + '\'');
     return; // Failed to initialize webgl :/
@@ -43,7 +43,7 @@ tw.init = function(attrs) {
 
   // Enable GL_BLEND for transparent textures
   tw.gl.enable(tw.gl.BLEND);
-  tw.gl.blendFunc(tw.gl.SRC_ALPHA, tw.gl.ONE_MINUS_SRC_ALPHA);
+  tw.gl.blendFunc(tw.gl.ONE, tw.gl.ONE_MINUS_SRC_ALPHA);
 
   // Init shaders
   tw.stdShader = tw.gl.createProgram();
@@ -80,6 +80,8 @@ tw.init = function(attrs) {
   tw.stdShader.mvMatUni = tw.gl.getUniformLocation(tw.stdShader, 'uMVMatrix');
   // Texture sampler
   tw.stdShader.uSampler = tw.gl.getUniformLocation(tw.stdShader, 'uSampler');
+  tw.stdShader.uTileset = tw.gl.getUniformLocation(tw.stdShader, 'uTileset');
+  tw.stdShader.uTiles = tw.gl.getUniformLocation(tw.stdShader, 'uTiles');
   // Frag color mask
   tw.stdShader.uColorMask = tw.gl.getUniformLocation(tw.stdShader, 'uColorMask');
   tw.gl.uniform4fv(tw.stdShader.uColorMask, [1.0, 1.0, 1.0, 1.0]); // Reset
@@ -90,7 +92,7 @@ tw.init = function(attrs) {
   tw.stdShader.uVertexColor = tw.gl.getUniformLocation(tw.stdShader, 'uVertexColor');
   tw.gl.uniform1i(tw.stdShader.uVertexColor, 0); // Reset
 
-  tw.gl.clearColor(0.0, 0.1, 1.0, 1.0);
+  tw.gl.clearColor(0.0, 0.0, 0.0, 1.0);
 
   tw.aspect = 1;
 
@@ -112,6 +114,7 @@ tw.init = function(attrs) {
   tw.worldView = [1000, 1000];
 
   tw.screenResize();
+  tw.startTime = Date.now();
 
   tw.mousePressed = false;
   tw.mouseDownPos = [0.0, 0.0];
@@ -146,10 +149,7 @@ tw.init = function(attrs) {
   $('#cnvs').mousewheel(function(event, delta, deltaX, deltaY) {
     // Change camera zoom on mosewheel
     tw.cameraZoom += deltaY*(tw.cameraZoom/10);
-    tw.zoomed = true;
   });
-
-  tw.zoomed = false;
 
   var me = this;
 
@@ -347,6 +347,23 @@ tw.parseLayerQuads = function(layerData, num) {
   return quads;
 };
 
+// Teeworlds 0.7 stores repeated tiles once, with their number
+tw.unpackTiles = function(tileData, num) {
+  if (!tileData || tileData.byteLength >= num*4)
+    return tileData;
+
+  var src = new Uint8Array(tileData);
+  var dst = new Uint8Array(num*4);
+  for (var i = 0, o = 0; i+3 < src.length; i += 4) {
+    for (var n = src[i+2]; n >= 0 && o < dst.length; n--, o += 4) {
+      dst[o] = src[i];
+      dst[o+1] = src[i+1];
+    }
+  }
+
+  return dst.buffer;
+};
+
 tw.parseLayerTiles = function(tileData, num) {
 
   var tiles = [];
@@ -375,7 +392,7 @@ tw.setCameraPos = function(tileData, width, height) {
       var index = d.uint8();
       var flags = d.uint8();
       if (index >= 192 && index <= 194) { // ENTITY_SPAWN
-        tw.cameraPos = [x*32, y*32];
+        tw.cameraPos = [x*32+16, y*32+16];
         console.log('spawn at '+x+' '+y);
         return;
       }
@@ -403,6 +420,39 @@ tw.parseMapImage = function(layerData) {
   return obj;
 };
 
+tw.parseEnvelopes = function(dFile) {
+  var envelopes = [];
+  var envsInfo = dFile.getType(tw.MAPITEMTYPE_ENVELOPE);
+  var pointsInfo = dFile.getType(tw.MAPITEMTYPE_ENVPOINTS);
+  if (!envsInfo || !pointsInfo || !pointsInfo.num)
+    return envelopes;
+
+  var points = dFile.getItem(pointsInfo.start);
+  var numInts = points.size/4;
+  var envs = [];
+  var pointSize = 6;
+  for (var i = 0; i < envsInfo.num; i++) {
+    var d = new DataView(dFile.getItem(envsInfo.start+i).data);
+    envs.push({ start: d.getInt32(8, true), num: d.getInt32(12, true) });
+    if (d.getInt32(0, true) >= 3 && numInts%22 == 0)
+      pointSize = 22; // Teeworlds 0.7 with bezier curves
+  }
+
+  var p = new DataView(points.data);
+  for (var i = 0; i < envs.length; i++) {
+    var list = [];
+    for (var k = envs[i].start; k < envs[i].start+envs[i].num && (k+1)*pointSize <= numInts; k++) {
+      var point = [];
+      for (var c = 0; c < 6; c++)
+        point.push(p.getInt32((k*pointSize+c)*4, true));
+      list.push({ time: point[0], curve: point[1], values: point.slice(2) });
+    }
+    envelopes.push(list);
+  }
+
+  return envelopes;
+};
+
 tw.getCString = function(buf) {
   var len;
 
@@ -424,6 +474,7 @@ tw.Map = function(mapData) {
   this.dataFile.parse();
 
   var dFile = this.dataFile;
+  this.envelopes = tw.parseEnvelopes(dFile);
 
   // map images
   var imgsInfo = dFile.getType(tw.MAPITEMTYPE_IMAGE);
@@ -434,7 +485,7 @@ tw.Map = function(mapData) {
 
     if (imgInfo.external) {
       // load external texture
-      var url = imgName+'.png';
+      var url = encodeURIComponent(imgName)+'.png';
       var tex = tw.loadTexture({extern: true, imgUrl: url, name: imgName, imgId: i, width: imgInfo.width, height: imgInfo.height});
 
       if (tex != undefined)
@@ -468,8 +519,10 @@ tw.Map = function(mapData) {
       if (layerInfo.type == tw.LAYERTYPE_TILES) {
         var tileLayerInfo = tw.parseMapLayerTiles(layerItem.data);
 
+        var numTiles = tileLayerInfo.width*tileLayerInfo.height;
+
         if (tileLayerInfo.flags & 1) { // TILESLAYERFLAG_GAME
-          var tileData = dFile.getData(tileLayerInfo.data);
+          var tileData = tw.unpackTiles(dFile.getData(tileLayerInfo.data), numTiles);
           tw.setCameraPos(tileData, tileLayerInfo.width, tileLayerInfo.height);
           grp.addEntities(tileData, tileLayerInfo.width, tileLayerInfo.height);
         } else if (tileLayerInfo.flags & 8) { // TILESLAYERFLAG_FRONT
@@ -478,38 +531,61 @@ tw.Map = function(mapData) {
             grp.addEntities(tileData, tileLayerInfo.width, tileLayerInfo.height);
         }
 
-        if (tileLayerInfo.image == -1)
+        if (tileLayerInfo.image == -1 || tileLayerInfo.flags != 0)
           continue;
 
         var tex = this.getTex(tileLayerInfo.image);
 
         if (tex == undefined)
-          console.log('couldn\'t find texture', quadLayerInfo.image);
+          console.log('couldn\'t find texture', tileLayerInfo.image);
         else {
           // load tiles
-          var tileData = dFile.getData(tileLayerInfo.data);
-          var tiles = tw.parseLayerTiles(tileData, tileLayerInfo.width*tileLayerInfo.height);
+          var tileData = tw.unpackTiles(dFile.getData(tileLayerInfo.data), numTiles);
+          var tiles = tw.parseLayerTiles(tileData, numTiles);
           // add layer
-          grp.addTileLayer(tileLayerInfo.width, tileLayerInfo.height, tiles, tileLayerInfo.color, tex);
+          grp.addTileLayer(tileLayerInfo.width, tileLayerInfo.height, tiles, tileLayerInfo.color, tex, tileLayerInfo.colorEnv, tileLayerInfo.colorEnvOffset);
         }
 
       } else if(layerInfo.type == tw.LAYERTYPE_QUADS) {
         var quadLayerInfo = tw.parseMapLayerQuads(layerItem.data);
 
-        var tex;
-        if (quadLayerInfo.image != -1)
-          tex = this.getTex(quadLayerInfo.image);
-
         var quadData = dFile.getData(quadLayerInfo.data);
 
         var quads = tw.parseLayerQuads(quadData, quadLayerInfo.numQuads);
         var tex = this.getTex(quadLayerInfo.image);
+        if (!tex && quadLayerInfo.image != -1)
+          continue;
 
         grp.addQuadLayer(tex, quads);
       }
     }
 
   }
+};
+
+// Values of an envelope at the current time, or undefined if there is none
+tw.Map.prototype.evalEnvelope = function(index, offset) {
+  var points = this.envelopes[index];
+  if (!points || !points.length)
+    return undefined;
+
+  var a = points[0], b = a, f = 0;
+  var end = points[points.length-1].time;
+  if (points.length > 1 && end > 0) {
+    var time = (((tw.time+offset)%end)+end)%end;
+    var i = 0;
+    while (i < points.length-2 && time >= points[i+1].time)
+      i++;
+    a = points[i];
+    b = points[i+1];
+    f = Math.min(1, Math.max(0, (time-a.time)/((b.time-a.time) || 1)));
+    if (a.curve == 0) f = 0; // step
+    else if (a.curve == 2) f = f*f*f; // slow
+    else if (a.curve == 3) f = 1-(1-f)*(1-f)*(1-f); // fast
+    else if (a.curve >= 4) f = f*f*(3-2*f); // smooth
+  }
+
+  return a.values.map(function(v, c) { return (v+(b.values[c]-v)*f)/1024; });
 };
 
 tw.Map.prototype.getTex = function(imgId) {
@@ -519,7 +595,8 @@ tw.Map.prototype.getTex = function(imgId) {
   }
 };
 
-tw.QuadLayer = function(texture, quads) {
+tw.QuadLayer = function(texture, quads, map) {
+  this.map = map;
   this.type = tw.LAYERTYPE_QUADS;
   this.texture = texture;
   this.quads = [];
@@ -534,7 +611,7 @@ tw.QuadLayer = function(texture, quads) {
   this.tBuf = new Float32Array(quads.length*4*2);
   this.glTexBuf = tw.gl.createBuffer();
   // index buffer
-  this.iBuf = new Uint16Array(quads.length*6);
+  this.iBuf = new Uint32Array(quads.length*6);
   this.glIndexBuf = tw.gl.createBuffer();
 
   // Clone quads
@@ -556,6 +633,18 @@ tw.QuadLayer.prototype.tick = function() {
       q.points[1].x/1024, q.points[1].y/1024
     ];
 
+    // Moved and turned around the pivot
+    var pos = this.map && this.map.evalEnvelope(q.posEnv, q.posEnvOffset);
+    if (pos) {
+      var px = q.points[4].x/1024, py = q.points[4].y/1024;
+      var c = Math.cos(pos[2]*Math.PI/180), s = Math.sin(pos[2]*Math.PI/180);
+      for (var v = 0; v < 8; v += 2) {
+        var x = vertices[v]-px, y = vertices[v+1]-py;
+        vertices[v] = px+x*c-y*s+pos[0];
+        vertices[v+1] = py+x*s+y*c+pos[1];
+      }
+    }
+
     this.vBuf.set(vertices, i*8);
   }
 
@@ -572,6 +661,12 @@ tw.QuadLayer.prototype.tick = function() {
       q.colors[1].r/255, q.colors[1].g/255, q.colors[1].b/255, q.colors[1].a/255,
 
     ];
+
+    var tint = this.map && this.map.evalEnvelope(q.colorEnv, q.colorEnvOffset);
+    if (tint) {
+      for (var v = 0; v < 16; v++)
+        colors[v] *= tint[v%4];
+    }
 
     this.cBuf.set(colors, i*16);
   }
@@ -632,7 +727,7 @@ tw.QuadLayer.prototype.render = function() {
     return; // texture not loaded
   else {
     tw.sTexCoords(1);
-    tw.gl.bindTexture(tw.gl.TEXTURE_2D, this.texture.glTex);
+    tw.bindTexture(this.texture);
   }
 
   // Enable vertex colors
@@ -653,7 +748,7 @@ tw.QuadLayer.prototype.render = function() {
   tw.gl.vertexAttribPointer(tw.stdShader.vTexCoordAttr, 2, tw.gl.FLOAT, false, 0, 0);
 
   tw.gl.bindBuffer(tw.gl.ELEMENT_ARRAY_BUFFER, this.glIndexBuf);
-  tw.gl.drawElements(tw.gl.TRIANGLES, this.quads.length*6, tw.gl.UNSIGNED_SHORT, 0);
+  tw.gl.drawElements(tw.gl.TRIANGLES, this.quads.length*6, tw.gl.UNSIGNED_INT, 0);
 
   // keep textures disabled by default
   tw.sTexCoords(0);
@@ -665,16 +760,19 @@ tw.Map.Group = function(map, info) {
   this.offsX = info.offsX;
   this.offsY = info.offsY;
   this.map = map;
+  this.clip = info.version >= 2 && info.useClipping ? [info.clipX, info.clipY, info.clipW, info.clipH] : null;
   this.layers = [];
 };
 
 tw.Map.Group.prototype.addQuadLayer = function(texture, quads) {
-  this.layers.push(new tw.QuadLayer(texture, quads));
+  this.layers.push(new tw.QuadLayer(texture, quads, this.map));
 };
 
-tw.Map.Group.prototype.addTileLayer = function(width, height, tiles, color, texture) {
+tw.Map.Group.prototype.addTileLayer = function(width, height, tiles, color, texture, colorEnv, colorEnvOffset) {
   var newLayer = new tw.TileLayer(width, height, tiles, color, this);
   newLayer.texture = texture;
+  newLayer.colorEnv = colorEnv;
+  newLayer.colorEnvOffset = colorEnvOffset;
   this.layers.push(newLayer);
 };
 
@@ -718,7 +816,7 @@ tw.Map.Group.prototype.addEntities = function(tileData, width, height) {
   if (!quads.length)
     return;
 
-  tw.gameTexture = tw.gameTexture || tw.loadTexture({ extern: true, imgUrl: '/rank1/assets/game.png', name: 'game', width: 1024, height: 512 });
+  tw.gameTexture = tw.gameTexture || tw.loadTexture({ extern: true, imgUrl: 'game.png', name: 'game', width: 1024, height: 512 });
   var layer = new tw.QuadLayer(tw.gameTexture, quads);
 
   layer.tick = function() {
@@ -744,18 +842,14 @@ tw.Map.Group.prototype.tick = function() {
 };
 
 tw.Map.Group.prototype.initMapScreen = function() {
-  var width = tw.worldView[0]*tw.aspect;
-  var height = tw.worldView[1];
-
   var cx = tw.cameraPos[0]*(this.paraX/100);
   var cy = tw.cameraPos[1]*(this.paraY/100);
 
-  var zoom = tw.cameraZoom;
-  if (this.paraX === 0 && this.paraY === 0) {
-    zoom = 4; // not sure about this constant but seems to work
-  }
-  width *= 1 / zoom;
-  height *= 1 / zoom;
+  // Far away groups are zoomed less
+  var amount = Math.min(100, Math.max(0, this.paraX, this.paraY))/100;
+  var zoom = amount*(1/tw.cameraZoom-1)+1;
+  var width = tw.worldView[0]*zoom;
+  var height = tw.worldView[1]*zoom;
 
   var p1 = this.offsX+cx-width/2;
   var p2 = this.offsY+cy-height/2;
@@ -776,8 +870,25 @@ tw.Map.Group.prototype.render = function() {
   this.initMapScreen();
   tw.initPrjMat();
 
+  if (this.clip) {
+    var scaleX = tw.canvas.width/tw.worldView[0]*tw.cameraZoom;
+    var scaleY = tw.canvas.height/tw.worldView[1]*tw.cameraZoom;
+    var x0 = Math.round((this.clip[0]-tw.cameraPos[0])*scaleX+tw.canvas.width/2);
+    var y0 = Math.round((this.clip[1]-tw.cameraPos[1])*scaleY+tw.canvas.height/2);
+    var x1 = Math.round((this.clip[0]+this.clip[2]-tw.cameraPos[0])*scaleX+tw.canvas.width/2);
+    var y1 = Math.round((this.clip[1]+this.clip[3]-tw.cameraPos[1])*scaleY+tw.canvas.height/2);
+    x0 = Math.min(tw.canvas.width, Math.max(0, x0));
+    y0 = Math.min(tw.canvas.height, Math.max(0, y0));
+    x1 = Math.min(tw.canvas.width, Math.max(x0, x1));
+    y1 = Math.min(tw.canvas.height, Math.max(y0, y1));
+    tw.gl.enable(tw.gl.SCISSOR_TEST);
+    tw.gl.scissor(x0, tw.canvas.height-y1, x1-x0, y1-y0);
+  }
+
   for (var i = 0; i < this.layers.length; i++)
     this.layers[i].render();
+
+  tw.gl.disable(tw.gl.SCISSOR_TEST);
 };
 
 tw.Map.prototype.tick = function() {
@@ -818,88 +929,117 @@ tw.Map.prototype.render = function() {
   for (var i = 0; i < this.groups.length; i++)
     this.groups[i].render();
 
-  // Unbind texture
-  tw.gl.bindTexture(tw.gl.TEXTURE_2D, null);
-};
-
-tw.isPowerOfTwo = function (x) {
-  while (((x & 1) == 0) && x > 1)
-    x >>= 1;
-  return (x == 1);
 };
 
 tw.loadTexture = function(attrs) {
-  var gl = tw.gl;
-
   var tex = { name: attrs.name, imgId: attrs.imgId, width: attrs.width, height: attrs.height, loaded: false };
-
-  var powerOfTwo = true;
-
-  if (!tw.isPowerOfTwo(attrs.width) || !tw.isPowerOfTwo(attrs.height)) {
-    console.log('tex', attrs.name, 'not power of 2');
-    powerOfTwo = false;
-  }
-
-  tex.glTex = tw.gl.createTexture();
 
   if (attrs.extern) {
     // load texture from image url
     tex.image = new Image();
-    tex.image.src = attrs.imgUrl;
-
-    tex.image.onload = function(e) {
-      gl.bindTexture(gl.TEXTURE_2D, tex.glTex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tex.image);
-      if (powerOfTwo) {
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST);
-        gl.generateMipmap(gl.TEXTURE_2D);
-      } else {
-        // temporary fix for not power 2 images
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      }
-
-      gl.bindTexture(gl.TEXTURE_2D, null);
-
-
-      console.log('mapres', tex.name, 'loaded (extern)');
+    tex.image.onload = function() {
+      tex.width = tex.image.naturalWidth;
+      tex.height = tex.image.naturalHeight;
+      tex.pixels = tw.getPixels(tex.image, tex.width, tex.height);
       tex.loaded = true;
     };
-
-    tex.image.onerror = function(e) {
+    tex.image.onerror = function() {
       console.log('couldn\'t load', attrs.imgUrl);
     };
+    tex.image.src = attrs.imgUrl;
   } else {
     // load texture from pixelbuffer
-    if (attrs.pixelBuf.length != attrs.width*attrs.height*4)
-      console.log('invalid tex size', imgName, 'size', imgData.length);
-    else {
-      gl.bindTexture(gl.TEXTURE_2D, tex.glTex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, attrs.width, attrs.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, attrs.pixelBuf);
-
-      if (powerOfTwo) {
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST);
-        gl.generateMipmap(gl.TEXTURE_2D);
-      } else {
-        // temporary fix for not power 2 images
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    var numPixels = attrs.width*attrs.height;
+    tex.pixels = attrs.pixelBuf;
+    if (tex.pixels.length == numPixels*3) { // without transparency
+      tex.pixels = new Uint8Array(numPixels*4);
+      for (var i = 0; i < numPixels; i++) {
+        tex.pixels.set(attrs.pixelBuf.subarray(i*3, i*3+3), i*4);
+        tex.pixels[i*4+3] = 255;
       }
-
-      gl.bindTexture(gl.TEXTURE_2D, null);
-
-      console.log('mapres', tex.name, 'loaded (intern)');
-      tex.loaded = true;
     }
+
+    if (!numPixels || tex.pixels.length != numPixels*4)
+      console.log('invalid tex size', attrs.name, 'size', tex.pixels.length);
+    else
+      tex.loaded = true;
   }
 
   return tex;
+};
+
+tw.getPixels = function(image, width, height) {
+  var cnvs = document.createElement('canvas');
+  cnvs.width = width;
+  cnvs.height = height;
+  var ctx = cnvs.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(image, 0, 0, width, height);
+  return new Uint8Array(ctx.getImageData(0, 0, width, height).data.buffer);
+};
+
+tw.setTexFilter = function(target, wrap) {
+  var gl = tw.gl;
+  gl.generateMipmap(target);
+  gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(target, gl.TEXTURE_WRAP_S, wrap);
+  gl.texParameteri(target, gl.TEXTURE_WRAP_T, wrap);
+};
+
+tw.bindTexture = function(tex) {
+  var gl = tw.gl;
+  gl.activeTexture(gl.TEXTURE0);
+  if (tex.glTex) {
+    gl.bindTexture(gl.TEXTURE_2D, tex.glTex);
+    return;
+  }
+
+  tex.glTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex.glTex);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, tex.width, tex.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, tex.pixels);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  tw.setTexFilter(gl.TEXTURE_2D, gl.REPEAT);
+};
+
+// Every tile of the image gets its own layer, so that neighbours don't show at the borders
+tw.bindTileset = function(tex) {
+  var gl = tw.gl;
+  gl.activeTexture(gl.TEXTURE1);
+  if (tex.glTileset) {
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex.glTileset);
+    return;
+  }
+
+  var width = tex.width, height = tex.height, pixels = tex.pixels;
+  if (width%16 || height%16) {
+    var cnvs = document.createElement('canvas');
+    cnvs.width = width;
+    cnvs.height = height;
+    cnvs.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
+    width = height = 1024;
+    pixels = tw.getPixels(cnvs, width, height);
+  }
+
+  var w = width/16, h = height/16;
+  var tiles = new Uint8Array(width*height*4);
+  for (var i = 0; i < 256; i++) {
+    for (var y = 0; y < h; y++) {
+      var from = ((Math.floor(i/16)*h+y)*width + i%16*w)*4;
+      tiles.set(pixels.subarray(from, from+w*4), (i*h+y)*w*4);
+    }
+  }
+
+  // WebGL can't do this for tilesets
+  for (var i = 0; i < tiles.length; i += 4) {
+    for (var c = 0; c < 3; c++)
+      tiles[i+c] = tiles[i+c]*tiles[i+3]/255;
+  }
+
+  tex.glTileset = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex.glTileset);
+  gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA, w, h, 256, 0, gl.RGBA, gl.UNSIGNED_BYTE, tiles);
+  tw.setTexFilter(gl.TEXTURE_2D_ARRAY, gl.CLAMP_TO_EDGE);
 };
 
 window.requestAnimFrame = (function() {
@@ -930,7 +1070,7 @@ tw.buildShader = function(str, type) {
 
 tw.mainLoop = function() {
   // Transform mouse coords to world coords
-  tw.mouseDownInc[0] = tw.mouseDownInc[0]/tw.canvas.width*tw.worldView[0]*tw.aspect / tw.cameraZoom;
+  tw.mouseDownInc[0] = tw.mouseDownInc[0]/tw.canvas.width*tw.worldView[0] / tw.cameraZoom;
   tw.mouseDownInc[1] = tw.mouseDownInc[1]/tw.canvas.height*tw.worldView[1] / tw.cameraZoom;
 
   // Move camera
@@ -942,10 +1082,6 @@ tw.mainLoop = function() {
 
   tw.render();
 
-  // Reset zoomed state
-  tw.zoomed = false;
-
-
   requestAnimFrame(tw.mainLoop);
 };
 
@@ -955,10 +1091,18 @@ tw.setMatUniforms = function() {
 };
 
 tw.screenResize = function() {
-  tw.canvas.width = window.innerWidth;
-  tw.canvas.height = window.innerHeight;
+  if (tw.canvas.width != window.innerWidth || tw.canvas.height != window.innerHeight) {
+    tw.canvas.width = window.innerWidth;
+    tw.canvas.height = window.innerHeight;
+  }
 
   tw.aspect = tw.canvas.width / tw.canvas.height;
+
+  // As much of the map as the game shows
+  var height = Math.sqrt(1150000/tw.aspect);
+  var width = Math.min(1500, height*tw.aspect);
+  height = Math.min(1050, width/tw.aspect);
+  tw.worldView = [height*tw.aspect, height];
 };
 
 tw.render = function() {
@@ -980,6 +1124,9 @@ tw.render = function() {
   // enable texture 0
   gl.activeTexture(gl.TEXTURE0);
   gl.uniform1i(tw.stdShader.uSampler, 0);
+  gl.uniform1i(tw.stdShader.uTileset, 1);
+
+  tw.time = Date.now()-tw.startTime;
 
   this.map.tick();
   this.map.render();
@@ -994,7 +1141,7 @@ tw.TileLayer = function(width, height, tiles, color, group) {
 
   this.color = new Float32Array([color[0]/255, color[1]/255, color[2]/255, color[3]/255]);
   this.vertexFloatArray = new Float32Array(this.numTiles*12);
-  this.texCoordFloatArray = new Float32Array(this.numTiles*12);
+  this.texCoordFloatArray = new Float32Array(this.numTiles*18);
   this.vertexBuf = undefined;
   this.texCoordBuf = undefined;
   this.tileSize = 32;
@@ -1014,11 +1161,9 @@ tw.TileLayer.prototype.renderTileNum = function() {
 };
 
 tw.TileLayer.prototype.tick = function() {
-  if (this.needInit || tw.zoomed)
+  if (this.needInit)
   {
     this.needInit = false;
-    // Re / initialise buffers
-    this.group.initMapScreen();
     this.initBuffers();
   }
 };
@@ -1043,23 +1188,60 @@ tw.setArray = function(dstArray, offset, newArray) {
   }
 };
 
+// Corners and number of a tile, for its two triangles
+tw.TileLayer.prototype.tileTexCoords = function(index, flags) {
+  var tmp;
+  var x0 = 0, x1 = 1, x2 = 1, x3 = 0;
+  var y0 = 0, y1 = 1, y2 = 1, y3 = 0;
+
+  // Handle tile flags
+  if (flags & tw.TILEFLAG_HFLIP)
+  {
+    y0 = y2;
+    y2 = y3;
+    y3 = y0;
+    y1 = y2;
+
+  }
+
+  if (flags & tw.TILEFLAG_VFLIP)
+  {
+    x0 = x1;
+    x2 = x3;
+    x3 = x0;
+    x1 = x2;
+  }
+
+  if (flags & tw.TILEFLAG_ROTATE)
+  {
+    tmp = y0;
+    y0 = y1;
+    y1 = y2;
+    y2 = y3;
+    y3 = tmp;
+
+    tmp = x0;
+    x0 = x3;
+    x3 = x1;
+    x1 = x2;
+    x2 = tmp;
+  }
+
+  return [
+    x0, y0, index,
+    x3, y1, index,
+    x1, y2, index,
+    x0, y0, index,
+    x1, y2, index,
+    x2, y3, index
+  ];
+};
+
 // Build vertices and init gl buffers
 tw.TileLayer.prototype.initBuffers = function() {
   var x, y, t;
 
-  // mipmap border correction
-  var tilePixelSize = 1024/32;
-  var finalTileSize = 32/(tw.mapScreen[2]-tw.mapScreen[0]) * tw.canvas.width;
-  var finalTilesetScale = finalTileSize / tilePixelSize;
-
-  var texSize = 1024.0;
-  var frac = (1.25/texSize)*(1/finalTilesetScale);
-  var nudge = (0.5/texSize)*(1/finalTilesetScale);
-
-  //
   var vertices;
-  var indices;
-  var texCoords;
 
   t = 0;
 
@@ -1086,73 +1268,9 @@ tw.TileLayer.prototype.initBuffers = function() {
 
       this.vertexFloatArray.set(vertices, t*12);
 
-      // Get subset offsets
-      //TODO: fix border artefacts
-      var tx = index%16;
-      var ty = Math.floor(index/16);
+      var texCoords = this.tileTexCoords(index, curTile.flags);
 
-      var px0 = tx * (1024/16);
-      var py0 = ty * (1024/16);
-      var px1 = px0 + (1024/16)-1;
-      var py1 = py0 + (1024/16)-1;
-
-      var tmp;
-      var x0, x1, x2, x3;
-      var y0, y1, y2, y3;
-
-      x0 = nudge + px0/1024 + frac;
-      x1 = nudge + px1/1024 - frac;
-      x2 = x1;
-      x3 = x0;
-
-      y0 = nudge + py0/1024 + frac;
-      y1 = nudge + py1/1024 - frac;
-      y2 = y1;
-      y3 = y0;
-
-      // Handle tile flags
-      if (curTile.flags & tw.TILEFLAG_HFLIP)
-      {
-        y0 = y2;
-        y2 = y3;
-        y3 = y0;
-        y1 = y2;
-
-      }
-
-      if (curTile.flags & tw.TILEFLAG_VFLIP)
-      {
-        x0 = x1;
-        x2 = x3;
-        x3 = x0;
-        x1 = x2;
-      }
-
-      if (curTile.flags & tw.TILEFLAG_ROTATE)
-      {
-        tmp = y0;
-        y0 = y1;
-        y1 = y2;
-        y2 = y3;
-        y3 = tmp;
-
-        tmp = x0;
-        x0 = x3;
-        x3 = x1;
-        x1 = x2;
-        x2 = tmp;
-      }
-
-      texCoords = [
-        x0, y0,
-        x3, y1,
-        x1, y2,
-        x0, y0,
-        x1, y2,
-        x2, y3
-      ];
-
-      this.texCoordFloatArray.set(texCoords, t*12);
+      this.texCoordFloatArray.set(texCoords, t*18);
 
       t++;
     }
@@ -1180,7 +1298,8 @@ tw.TileLayer.prototype.render = function() {
 
   // Enable texture
   tw.sTexCoords(1);
-  tw.gl.bindTexture(tw.gl.TEXTURE_2D, this.texture.glTex);
+  tw.bindTileset(this.texture);
+  tw.gl.uniform1i(tw.stdShader.uTiles, 1);
 
   // Vertex colors are not needed
   tw.sVertexColor(0);
@@ -1192,6 +1311,9 @@ tw.TileLayer.prototype.render = function() {
 
   // Set color mask
   vec4.set(tw.tmpVec4, this.color[0], this.color[1], this.color[2], this.color[3]);
+  var tint = this.group.map.evalEnvelope(this.colorEnv, this.colorEnvOffset);
+  if (tint)
+    vec4.multiply(tw.tmpVec4, tw.tmpVec4, tint);
   tw.setColorMask(tw.tmpVec4);
 
   // Vertex attribute
@@ -1199,8 +1321,10 @@ tw.TileLayer.prototype.render = function() {
   tw.gl.vertexAttribPointer(tw.stdShader.vPosAttr, 2, tw.gl.FLOAT, false, 0, 0);
   // Texture coord attribute
   tw.gl.bindBuffer(tw.gl.ARRAY_BUFFER, this.texCoordBuf);
-  tw.gl.vertexAttribPointer(tw.stdShader.vTexCoordAttr, 2, tw.gl.FLOAT, false, 0, 0);
+  tw.gl.vertexAttribPointer(tw.stdShader.vTexCoordAttr, 3, tw.gl.FLOAT, false, 0, 0);
   tw.gl.drawArrays(tw.gl.TRIANGLES, 0, this.numTiles * 6);
+
+  tw.gl.uniform1i(tw.stdShader.uTiles, 0);
 
   // Get old mvMat
   mat4.copy(tw.mvMat, tw.tmpMat);
@@ -1209,44 +1333,47 @@ tw.TileLayer.prototype.render = function() {
   tw.sTexCoords(0);
 };
 
-tw.vertexShader = ' \
-	attribute vec2 aPosition; \
-	attribute vec4 aVertexColor; \
-	attribute vec2 aTexCoord; \
-	uniform mat4 uPMatrix; \
-	uniform mat4 uMVMatrix; \
-	uniform bool uTexCoord;\
-	uniform bool uVertexColor; \
-	\
-	varying vec2 vTexCoord; \
-	varying vec4 vColor; \
-	\
-	void main(void) \
-	{ \
-		gl_Position = uPMatrix * uMVMatrix * vec4(aPosition.x, aPosition.y, 0.0, 1.0); \
-		if (uTexCoord) \
-			vTexCoord = aTexCoord; \
-		if (uVertexColor) \
-			vColor = aVertexColor; \
-	} \
-';
+tw.vertexShader = `#version 300 es
+  in vec2 aPosition;
+  in vec4 aVertexColor;
+  in vec3 aTexCoord;
+  uniform mat4 uPMatrix;
+  uniform mat4 uMVMatrix;
+  out vec3 vTexCoord;
+  out vec4 vColor;
 
-tw.fragmentShader = ' \
-	precision mediump float; \
-	\
-	varying vec2 vTexCoord; \
-	varying vec4 vColor; \
-	uniform sampler2D uSampler; \
-	uniform vec4 uColorMask; \
-	uniform bool uTexCoord; \
-	uniform bool uVertexColor; \
-	\
-	void main(void) \
-	{ \
-		gl_FragColor = uColorMask; \
-		if (uTexCoord) \
-			gl_FragColor *= texture2D(uSampler, vec2(vTexCoord.s, vTexCoord.t)); \
-		if (uVertexColor) \
-			gl_FragColor *= vColor; \
-	} \
-';
+  void main(void)
+  {
+    gl_Position = uPMatrix * uMVMatrix * vec4(aPosition, 0.0, 1.0);
+    vTexCoord = aTexCoord;
+    vColor = aVertexColor;
+  }
+`;
+
+tw.fragmentShader = `#version 300 es
+  precision highp float;
+  precision mediump sampler2DArray;
+
+  in vec3 vTexCoord;
+  in vec4 vColor;
+  uniform sampler2D uSampler;
+  uniform sampler2DArray uTileset;
+  uniform vec4 uColorMask;
+  uniform bool uTexCoord;
+  uniform bool uTiles;
+  uniform bool uVertexColor;
+  out vec4 fragColor;
+
+  void main(void)
+  {
+    vec4 color = uColorMask;
+    if (uVertexColor)
+      color *= vColor;
+    color.rgb *= color.a;
+    if (uTiles)
+      color *= texture(uTileset, vTexCoord);
+    else if (uTexCoord)
+      color *= texture(uSampler, vTexCoord.xy);
+    fragColor = color;
+  }
+`;
