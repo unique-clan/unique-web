@@ -119,12 +119,12 @@ block content
                     img(src=`/static/img/entities/${entity[0]}.png`, alt=entity[1], title=entity[1], width=40, height=40)
 
       section.card.section#server
-        h2 Test server
+        .section-head
+          h2 Test server
+          a.meta(href=source) View on GitHub
         p.muted
           | Try your map on your own Unique Race server before you submit it. The source code is on GitHub,
           | so you can build the server yourself.
-        .actions(style="margin-top: 18px")
-          a.btn(href=source) View on GitHub
         h3 Map settings
         dl.rules
           each setting in settings

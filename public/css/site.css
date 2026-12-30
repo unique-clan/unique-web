@@ -219,6 +219,14 @@ td a:hover, .rows a:hover { color: var(--link); text-decoration: underline; }
 .facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 28px; margin: 20px 0 26px; }
 .card > .facts { margin: 0; }
 .facts dt { color: var(--muted); }
+.map-side { display: grid; grid-template-rows: 1fr auto; min-width: 0; }
+.map-side .facts { margin-bottom: 0; }
+.map-links { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line-soft); }
+.map-links a { display: flex; align-items: center; justify-content: center; gap: 9px; min-height: 52px; padding: 0 8px; color: var(--text); text-decoration: none; }
+.map-links a + a { border-left: 1px solid var(--line-soft); }
+.map-links a:hover { background: var(--hover); }
+.map-links a:focus-visible { outline-offset: -3px; }
+.map-links svg { flex: none; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .facts dd { overflow-wrap: anywhere; }
 
 /* Servers */
@@ -282,7 +290,9 @@ h2 + .rules { margin-top: 18px; }
 .toc a { padding: 7px 0 7px 14px; border-left: 2px solid var(--line); color: var(--muted); text-decoration: none; }
 .toc a:hover { color: var(--text); }
 .toc a[aria-current] { border-color: var(--accent); color: var(--text); font-weight: 600; }
-.guide section > h2 { margin-bottom: 8px; font-size: 1.375rem; }
+.guide section > h2 { margin-bottom: 8px; }
+.guide h2 { font-size: 1.375rem; }
+.guide .section-head { margin-bottom: 8px; }
 .guide section > .muted { max-width: 64ch; }
 .guide h3 { margin: 32px 0 14px; }
 .rules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 40px; }

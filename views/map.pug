@@ -27,33 +27,41 @@ block content
     else
       .shot
         img(src=`/static/img/maps/${encodeURIComponent(map.Map)}.png`, alt=`Screenshot of ${map.Map}`)
-    .media-text
-      .map-title
-        h1(style=`--length: ${map.Map.length}`)
-          each part, i in map.Map.split(/(?<=_)/)
-            if i
-              wbr
-            = part
-      dl.facts
-        if map.Mapper
-          dt Mapper
-          dd
-            +mappers(getMappers(map))
-        dt Category
-        dd= map.Server
-        if map.Timestamp && !isNaN(map.Timestamp)
-          dt Released
-          dd
-            +date(map.Timestamp)
-        dt Finished by
-        dd #{map.Finishers} #{map.Finishers === 1 ? "tee" : "tees"}
-        if alternate
-          dt= alternate.label
-          dd
-            +mapLink(alternate.map)
-      .actions
-        a.btn.btn-primary(href="/static/tw-webgl/?map=" + encodeURIComponent(`/static/maps/${map.Map}.map`) + (hide && `&hide=${encodeURIComponent(hide)}`)) Preview map
-        a.btn(href=`/static/maps/${encodeURIComponent(map.Map)}.map`) Download
+    .map-side
+      .media-text
+        .map-title
+          h1(style=`--length: ${map.Map.length}`)
+            each part, i in map.Map.split(/(?<=_)/)
+              if i
+                wbr
+              = part
+        dl.facts
+          if map.Mapper
+            dt Mapper
+            dd
+              +mappers(getMappers(map))
+          dt Category
+          dd= map.Server
+          if map.Timestamp && !isNaN(map.Timestamp)
+            dt Released
+            dd
+              +date(map.Timestamp)
+          dt Finished by
+          dd #{map.Finishers} #{map.Finishers === 1 ? "tee" : "tees"}
+          if alternate
+            dt= alternate.label
+            dd
+              +mapLink(alternate.map)
+      .map-links
+        a(href="/static/tw-webgl/?map=" + encodeURIComponent(`/static/maps/${map.Map}.map`) + (hide && `&hide=${encodeURIComponent(hide)}`))
+          svg(viewBox="0 0 24 24", aria-hidden="true")
+            path(d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z")
+            circle(cx="12", cy="12", r="3")
+          | Preview map
+        a(href=`/static/maps/${encodeURIComponent(map.Map)}.map`)
+          svg(viewBox="0 0 24 24", aria-hidden="true")
+            path(d="M12 4v11m-5-5l5 5 5-5M5 20h14")
+          | Download
 
   .split.section
     +leaderboard("Top 10", topTen.map(r => Object.assign({}, r, { Time: formatTime(r.Time) })), "Time", "Time")
