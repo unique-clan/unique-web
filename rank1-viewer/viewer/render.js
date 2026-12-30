@@ -163,7 +163,7 @@ out vec2 uv;
 out vec4 color;
 void main() {
   uv = texPos;
-  color = vec4(tint.rgb * tint.a, tint.a);
+  color = tint;
   vec2 p = (pos - view.xy) / view.zw;
   gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
 }`;
@@ -173,7 +173,7 @@ uniform sampler2D tex;
 in highp vec2 uv;
 in vec4 color;
 out vec4 result;
-void main() { result = texture(tex, uv) * color; }`;
+void main() { result = texture(tex, uv) * vec4(color.rgb * color.a, color.a); }`;
 
 /* ---------- sprites and animations of the game ---------- */
 const part = (cols, rows, x, y, w, h) => [x / cols, y / rows, (x + w) / cols, (y + h) / rows];
@@ -599,7 +599,7 @@ export class Renderer {
         col[3] *= alpha;
         return [px + x * c - y * s + mx, py + x * s + y * c + my, int(26 + k * 2) / 1024, int(27 + k * 2) / 1024, col];
       });
-      for (const k of [0, 1, 2, 2, 1, 3]) this.vertex(...v[k]);
+      for (const k of [0, 1, 3, 0, 3, 2]) this.vertex(...v[k]);
     }
   }
 
